@@ -46,6 +46,7 @@ final class GeminiService {
     /// Only kept when a turn is in the middle of a guardrail negotiation (e.g. "Which track should I pause?").
     /// Cleared automatically after successful turns so Gemini never re-bills growing multi-turn chat transcripts!
     private var lastInteractionId: String?
+    private var pendingPlan: PendingPlan?
     
     /// Reads the user's saved API key from macOS UserDefaults (configured in SettingsView),
     /// or falls back to the GEMINI_API_KEY environment variable if set in Xcode's scheme.
@@ -70,6 +71,7 @@ final class GeminiService {
     func resetConversation() {
         logger.info("Resetting conversation memory (previous ID: \(self.lastInteractionId ?? "none", privacy: .public))")
         lastInteractionId = nil
+        pendingPlan = nil
     }
     
     // MARK: - 1. Main Hybrid Chat Loop (Frontline -> Shared RAG -> Single-Trip Gemini)
@@ -85,6 +87,28 @@ final class GeminiService {
     func sendMessageWithTelemetry(_ userPrompt: String) async throws -> (telemetry: GeminiTurnTelemetry, reply: String) {
         let turnStart = Date()
         var telemetry = GeminiTurnTelemetry()
+
+        if let plan = pendingPlan {
+            let lower = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if Self.isAffirmative(lower) {
+                pendingPlan = nil
+                let outcome = PlanExecutor(db: db, engine: engine).execute(plan.validSteps)
+                let reply = executionReply(outcome: outcome, invalidSteps: plan.invalidSteps)
+                telemetry.modelUsed = "plan-executor"
+                telemetry.latencyMs = max(1, Int(Date().timeIntervalSince(turnStart) * 1000))
+                persistTelemetryLog(userPrompt: userPrompt, replyText: reply, telemetry: telemetry)
+                return (telemetry, reply)
+            }
+            if Self.isNegative(lower) {
+                pendingPlan = nil
+                let reply = "Okay, I didn't make those changes."
+                telemetry.modelUsed = "plan-executor"
+                telemetry.latencyMs = max(1, Int(Date().timeIntervalSince(turnStart) * 1000))
+                persistTelemetryLog(userPrompt: userPrompt, replyText: reply, telemetry: telemetry)
+                return (telemetry, reply)
+            }
+            return (telemetry, "I have a pending plan. Reply “yes” to apply it or “no” to cancel it.")
+        }
         
         // -----------------------------------------------------------------
         // STEP 1: Check Frontline Layer First (if not mid-negotiation)
@@ -163,28 +187,46 @@ final class GeminiService {
             }
             
             var toolResultsPayload: [[String: Any]] = []
-            for call in toolCalls {
+            let operations = toolCalls.map { call -> PlanOperation? in
                 let argsDescription = call.arguments.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
                 let callSummary = "\(call.name)(\(argsDescription))"
                 telemetry.toolCallsExecuted.append(callSummary)
-                
-                logger.info("🛠️ Executing tool: \(callSummary, privacy: .public)")
-                let outputText = runLocalTool(name: call.name, args: call.arguments)
-                logger.info("🛠️ Tool result for \(call.name, privacy: .public): \(outputText, privacy: .public)")
-                
-                if outputText.hasPrefix("BLOCKED:") || outputText.hasPrefix("Error:") || outputText.hasPrefix("Could not find") {
-                    encounteredBlockedError = true
-                } else {
-                    singleTripConfirmationLines.append(outputText.replacingOccurrences(of: "Success: ", with: ""))
-                }
-                
-                toolResultsPayload.append([
-                    "type": "function_result",
-                    "name": call.name,
-                    "call_id": call.id,
-                    "result": [["type": "text", "text": outputText]]
-                ])
+                return makePlanOperation(name: call.name, args: call.arguments)
             }
+
+            guard operations.allSatisfy({ $0 != nil }) else {
+                encounteredBlockedError = true
+                let outputText = "BLOCKED: Unsupported or malformed tool call."
+                return finishBlockedToolTurn(outputText, userPrompt: userPrompt, telemetry: &telemetry, turnStart: turnStart)
+            }
+
+            let steps = PlanValidator(db: db, engine: engine).validate(operations.compactMap { $0 })
+            let plan = PendingPlan(
+                userPrompt: userPrompt,
+                summary: steps.map(\.description).joined(separator: "\n"),
+                steps: steps
+            )
+            if plan.validSteps.isEmpty {
+                let outputText = "BLOCKED: \(plan.invalidSteps.map { $0.issue ?? $0.description }.joined(separator: " "))"
+                return finishBlockedToolTurn(outputText, userPrompt: userPrompt, telemetry: &telemetry, turnStart: turnStart)
+            }
+
+            if ConfirmationPolicy.current.requiresConfirmation(plan) {
+                pendingPlan = plan
+                let reply = "I prepared these changes:\n\(plan.summary)\nReply yes to apply or no to cancel."
+                lastInteractionId = nil
+                telemetry.latencyMs = max(1, Int(Date().timeIntervalSince(turnStart) * 1000))
+                persistTelemetryLog(userPrompt: userPrompt, replyText: reply, telemetry: telemetry)
+                return (telemetry, reply)
+            }
+
+            let outcome = PlanExecutor(db: db, engine: engine).execute(plan.validSteps)
+            if !outcome.failed.isEmpty || !plan.invalidSteps.isEmpty {
+                let outputText = executionReply(outcome: outcome, invalidSteps: plan.invalidSteps)
+                return finishBlockedToolTurn(outputText, userPrompt: userPrompt, telemetry: &telemetry, turnStart: turnStart)
+            }
+            singleTripConfirmationLines.append(contentsOf: outcome.done)
+            logger.info("🛠️ Executed validated plan with \(steps.count) step(s)")
             
             // FAST SINGLE-TRIP SHORT-CIRCUIT:
             // If all tools succeeded cleanly without any BLOCKED guardrail error,
@@ -204,6 +246,16 @@ final class GeminiService {
                 persistTelemetryLog(userPrompt: userPrompt, replyText: finalFastReply, telemetry: telemetry)
                 logger.info("⚡ Single-Trip short-circuit saved 2nd Gemini call! Total tokens: \(telemetry.totalTokens) in \(telemetry.latencyMs)ms")
                 return (telemetry, finalFastReply)
+            }
+
+            for call in toolCalls {
+                let outputText = singleTripConfirmationLines.last ?? "Success: Plan applied."
+                toolResultsPayload.append([
+                    "type": "function_result",
+                    "name": call.name,
+                    "call_id": call.id,
+                    "result": [["type": "text", "text": outputText]]
+                ])
             }
             
             // Otherwise (e.g. a guardrail BLOCKED the tool call), send the tool result back so Gemini can negotiate.
@@ -246,6 +298,77 @@ final class GeminiService {
         
         persistTelemetryLog(userPrompt: userPrompt, replyText: replyText, telemetry: telemetry)
         return (telemetry, replyText)
+    }
+
+    private func finishBlockedToolTurn(
+        _ reply: String,
+        userPrompt: String,
+        telemetry: inout GeminiTurnTelemetry,
+        turnStart: Date
+    ) -> (telemetry: GeminiTurnTelemetry, reply: String) {
+        lastInteractionId = nil
+        telemetry.isError = true
+        telemetry.latencyMs = max(1, Int(Date().timeIntervalSince(turnStart) * 1000))
+        persistTelemetryLog(userPrompt: userPrompt, replyText: reply, telemetry: telemetry)
+        return (telemetry, reply)
+    }
+
+    private func makePlanOperation(name: String, args: [String: Any]) -> PlanOperation? {
+        switch name {
+        case "activate_track":
+            return PlanOperation(kind: .createTrack, title: stringValue(args["name"]), priority: intValue(from: args["priority"]) ?? 2)
+        case "pause_track":
+            return PlanOperation(kind: .pauseTrack, title: stringValue(args["name"]))
+        case "set_daily_mode":
+            return PlanOperation(kind: .setMode, mode: stringValue(args["mode"]))
+        case "add_task":
+            return PlanOperation(
+                kind: .addTask,
+                title: stringValue(args["title"]),
+                track: stringValue(args["track_name"]),
+                minutes: intValue(from: args["estimated_minutes"]) ?? 0,
+                deadline: stringValue(args["deadline_date"]),
+                hardDeadline: args["is_hard_deadline"] as? Bool ?? false
+            )
+        case "complete_task":
+            return PlanOperation(kind: .completeTask, title: stringValue(args["title"]))
+        case "add_routine":
+            return PlanOperation(
+                kind: .addRoutine,
+                title: stringValue(args["name"]),
+                start: stringValue(args["start_time"]),
+                end: stringValue(args["end_time"]),
+                days: (args["days_of_week"] as? [Any])?.compactMap { intValue(from: $0) } ?? []
+            )
+        case "schedule_block":
+            return PlanOperation(
+                kind: .scheduleBlock,
+                title: stringValue(args["task_title"]),
+                start: stringValue(args["start_time"]),
+                end: stringValue(args["end_time"])
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func executionReply(outcome: PlanExecutor.Outcome, invalidSteps: [ValidatedStep]) -> String {
+        var parts = outcome.done
+        parts += invalidSteps.map { "Skipped: \($0.issue ?? $0.description)" }
+        parts += outcome.failed.map { "Failed: \($0)" }
+        return parts.isEmpty ? "No changes were made." : parts.joined(separator: "\n")
+    }
+
+    private func stringValue(_ raw: Any?) -> String {
+        (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private static func isAffirmative(_ value: String) -> Bool {
+        ["yes", "y", "apply", "confirm", "do it", "go ahead"].contains(value)
+    }
+
+    private static func isNegative(_ value: String) -> Bool {
+        ["no", "n", "cancel", "stop", "don't"].contains(value)
     }
     
     private func persistTelemetryLog(userPrompt: String, replyText: String, telemetry: GeminiTurnTelemetry) {
@@ -444,115 +567,7 @@ final class GeminiService {
         return json
     }
     
-    // MARK: - 4. Running Local Swift Tools
-    
-    private func runLocalTool(name: String, args: [String: Any]) -> String {
-        do {
-            switch name {
-            case "activate_track":
-                let trackName = args["name"] as? String ?? "Untitled"
-                let priority = intValue(from: args["priority"]) ?? 1
-                try engine.activateTrack(name: trackName, priority: priority)
-                return "Success: Activated track '\(trackName)'."
-                
-            case "pause_track":
-                let trackName = args["name"] as? String ?? ""
-                let updated = try engine.setTrackStatus(name: trackName, status: .paused)
-                return "Success: Paused track '\(updated.name)'."
-                
-            case "set_daily_mode", "get_survival_task":
-                let modeStr = (args["mode"] as? String ?? (name == "get_survival_task" ? "survival" : "normal")).lowercased()
-                let mode: DailyMode = (modeStr == "survival") ? .survival : .normal
-                try engine.setDailyMode(mode, for: Date())
-                if mode == .survival, let topTask = try engine.pickTopSurvivalTask() {
-                    return "Success: Switched to SURVIVAL mode. Single priority task: '\(topTask.title)' (\(topTask.estimatedMinutes)m)."
-                }
-                return "Success: Switched daily mode to '\(mode.rawValue)'."
-                
-            case "add_task":
-                let title = args["title"] as? String ?? "Untitled Task"
-                let trackName = args["track_name"] as? String ?? ""
-                let minutes = intValue(from: args["estimated_minutes"]) ?? 30
-                let isHard = args["is_hard_deadline"] as? Bool ?? false
-                
-                var deadline: Date? = nil
-                if let dateString = args["deadline_date"] as? String {
-                    let formatter = DateFormatter()
-                    formatter.dateFormat = "yyyy-MM-dd"
-                    deadline = formatter.date(from: dateString)
-                }
-                
-                let task = try engine.addTask(
-                    title: title,
-                    trackName: trackName,
-                    estimatedMinutes: minutes,
-                    deadline: deadline,
-                    isHardDeadline: isHard
-                )
-                return "Success: Added '\(task.title)' (\(task.estimatedMinutes)m) to '\(trackName)'."
-                
-            case "complete_task":
-                let title = args["title"] as? String ?? ""
-                if let completed = try engine.completeTask(title: title) {
-                    return "Success: Marked '\(completed.title)' as done."
-                }
-                return "Could not find a pending task matching '\(title)'."
-                
-            case "add_routine":
-                let name = args["name"] as? String ?? "Routine"
-                let startTime = args["start_time"] as? String ?? "09:00"
-                let endTime = args["end_time"] as? String ?? "10:00"
-                let isMovable = args["is_movable"] as? Bool ?? false
-                
-                var days: [Int] = []
-                if let rawArray = args["days_of_week"] as? [Any] {
-                    days = rawArray.compactMap { intValue(from: $0) }
-                }
-                
-                let routine = try engine.addRoutine(
-                    name: name,
-                    daysOfWeek: days,
-                    startTime: startTime,
-                    endTime: endTime,
-                    isMovable: isMovable
-                )
-                return "Success: Added routine '\(routine.name)' (\(startTime)-\(endTime))."
-                
-            case "schedule_block":
-                let startTime = args["start_time"] as? String ?? ""
-                let endTime = args["end_time"] as? String ?? ""
-                let taskTitle = args["task_title"] as? String
-                
-                let result = try engine.scheduleBlock(
-                    startTime: startTime,
-                    endTime: endTime,
-                    taskTitle: taskTitle,
-                    date: Date()
-                )
-                if let linked = result.linkedTaskTitle {
-                    return "Success: Scheduled '\(linked)' today from \(startTime) to \(endTime)."
-                }
-                return "Success: Blocked time today from \(startTime) to \(endTime)."
-                
-            default:
-                return "Unknown tool: \(name)"
-            }
-        } catch CortexError.invalidTimeFormat(let value) {
-            return "BLOCKED: Invalid time format '\(value)'. Use 24h HH:mm."
-        } catch CortexError.invalidTimeRange(let start, let end) {
-            return "BLOCKED: End '\(end)' must be after start '\(start)'."
-        } catch CortexError.trackNotFound(let available) {
-            let list = available.isEmpty ? "none" : available.joined(separator: ", ")
-            return "BLOCKED: Track not found. Available: \(list)."
-        } catch CortexError.maxActiveTracksReached(let limit, let current) {
-            let names = current.map { $0.name }.joined(separator: ", ")
-            return "BLOCKED: Max \(limit) active tracks reached (\(names)). Ask user which to pause."
-        } catch {
-            return "Error: \(error.localizedDescription)"
-        }
-    }
-    
-    // MARK: - 5. Ultra-Compact Tool Menu (7 Core Mutation Tools, Filtered Dynamically per Prompt)
+    // MARK: - 4. Ultra-Compact Tool Menu (7 Core Mutation Tools, Filtered Dynamically per Prompt)
     
     private func filteredToolDeclarations(for allowedNames: Set<String>) -> [[String: Any]] {
         guard !allowedNames.isEmpty else { return [] }

@@ -343,6 +343,59 @@ final class CortexViewModel {
         refreshDashboard()
     }
     
+    // MARK: - Direct UI Creation & Editing Actions (For Dashboard Buttons)
+    
+    func createTrackFromUI(name: String, priority: Int) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        try engine.activateTrack(name: trimmed, priority: priority)
+        refreshDashboard()
+    }
+    
+    func createTaskFromUI(
+        title: String,
+        trackName: String,
+        estimatedMinutes: Int,
+        hasDeadline: Bool,
+        deadline: Date,
+        isHardDeadline: Bool
+    ) throws {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trackName.isEmpty else { return }
+        _ = try engine.addTask(
+            title: trimmed,
+            trackName: trackName,
+            estimatedMinutes: estimatedMinutes,
+            deadline: hasDeadline ? deadline : nil,
+            isHardDeadline: isHardDeadline
+        )
+        refreshDashboard()
+    }
+    
+    func createBlockFromUI(
+        startTime: String,
+        endTime: String,
+        taskTitle: String?
+    ) throws {
+        _ = try engine.scheduleBlock(
+            startTime: startTime,
+            endTime: endTime,
+            taskTitle: taskTitle,
+            date: Date()
+        )
+        refreshDashboard()
+    }
+    
+    func deleteTask(_ task: TodoTask) {
+        try? db.deleteTask(task)
+        refreshDashboard()
+    }
+    
+    func deleteTrack(_ track: Track) {
+        try? db.deleteTrack(track)
+        refreshDashboard()
+    }
+    
     func clearLogs() {
         try? db.clearAllInteractionLogs()
         refreshDashboard()

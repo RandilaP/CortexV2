@@ -48,11 +48,12 @@ final class FrontlineRouterService {
     func evaluate(prompt: String) async -> FrontlineDecision {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
-        
+        let neededTools = pruneToolsForPrompt(lower: lower)
+
         // -----------------------------------------------------------------
         // TIER 0: Sub-Millisecond Deterministic Swift Reflex (< 2ms, 0 Tokens)
         // -----------------------------------------------------------------
-        if let reflexResult = tryTier0Reflex(prompt: trimmed, lower: lower) {
+        if neededTools.isEmpty, let reflexResult = tryTier0Reflex(prompt: trimmed, lower: lower) {
             logger.info("⚡ Tier 0 Swift Reflex handled prompt in <2ms (0 Gemini tokens)")
             return reflexResult
         }
@@ -62,7 +63,6 @@ final class FrontlineRouterService {
         // -----------------------------------------------------------------
         // If the prompt clearly asks for multi-step or multi-action changes,
         // skip the local Foundation Model and go straight to Gemini with pruned tools!
-        let neededTools = pruneToolsForPrompt(lower: lower)
         let isMultiStepAction = isComplexMultiActionPrompt(lower: lower, neededTools: neededTools)
         
         if isMultiStepAction {
@@ -257,85 +257,6 @@ final class FrontlineRouterService {
                 }
             } catch {
                 logger.warning("⚠️ On-Device FoundationModel chat failed: \(error.localizedDescription, privacy: .public)")
-                return nil
-            }
-        }
-        
-        // Case B: Single-tool extraction via Guided Generation (`@Generable`)
-        if neededTools.count == 1 {
-            do {
-                let session = LanguageModelSession(
-                    model: systemModel,
-                    instructions: """
-                    Extract the user's single productivity action from the prompt using the live state below.
-                    If the request is too complex or requires multiple steps, set action to 'escalate'.
-                    LIVE RAG STATE:
-                    \(ragContext)
-                    """
-                )
-                let result = try await session.respond(to: prompt, generating: LocalSingleActionIntent.self)
-                let intent = result.content
-                
-                switch intent.action {
-                case "chat_reply":
-                    if !intent.replyText.isEmpty {
-                        return .handledLocally(
-                            reply: intent.replyText,
-                            modelLabel: "apple-on-device (0 tok)",
-                            toolsExecuted: []
-                        )
-                    }
-                case "add_task":
-                    guard !intent.titleOrName.isEmpty, !intent.trackOrMode.isEmpty else { return nil }
-                    let mins = max(5, intent.estimatedMinutes)
-                    let task = try engine.addTask(
-                        title: intent.titleOrName,
-                        trackName: intent.trackOrMode,
-                        estimatedMinutes: mins
-                    )
-                    return .handledLocally(
-                        reply: "Added '\(task.title)' (\(task.estimatedMinutes)m) to '\(intent.trackOrMode)'.",
-                        modelLabel: "apple-on-device (0 tok)",
-                        toolsExecuted: ["add_task(title=\(task.title), track=\(intent.trackOrMode))"]
-                    )
-                case "complete_task":
-                    guard !intent.titleOrName.isEmpty,
-                          let completed = try engine.completeTask(title: intent.titleOrName) else { return nil }
-                    return .handledLocally(
-                        reply: "Marked '\(completed.title)' as done.",
-                        modelLabel: "apple-on-device (0 tok)",
-                        toolsExecuted: ["complete_task(title=\(completed.title))"]
-                    )
-                case "schedule_block":
-                    guard !intent.startTime.isEmpty, !intent.endTime.isEmpty else { return nil }
-                    let linkedTitle = intent.titleOrName.isEmpty ? nil : intent.titleOrName
-                    let scheduled = try engine.scheduleBlock(
-                        startTime: intent.startTime,
-                        endTime: intent.endTime,
-                        taskTitle: linkedTitle,
-                        date: Date()
-                    )
-                    let desc = scheduled.linkedTaskTitle ?? "Focus Block"
-                    return .handledLocally(
-                        reply: "Scheduled '\(desc)' today from \(intent.startTime) to \(intent.endTime).",
-                        modelLabel: "apple-on-device (0 tok)",
-                        toolsExecuted: ["schedule_block(\(intent.startTime)-\(intent.endTime))"]
-                    )
-                case "set_mode":
-                    let mode: DailyMode = intent.trackOrMode.lowercased().contains("survival") ? .survival : .normal
-                    try engine.setDailyMode(mode, for: Date())
-                    return .handledLocally(
-                        reply: intent.replyText.isEmpty ? "Switched mode to \(mode.rawValue)." : intent.replyText,
-                        modelLabel: "apple-on-device (0 tok)",
-                        toolsExecuted: ["set_daily_mode(mode=\(mode.rawValue))"]
-                    )
-                default:
-                    return nil
-                }
-            } catch {
-                // If local tool execution hit a guardrail error (e.g. track not found / max tracks reached),
-                // escalate to Gemini so it can negotiate cleanly.
-                logger.info("↪️ Escalating to Gemini after local FoundationModel pass: \(error.localizedDescription, privacy: .public)")
                 return nil
             }
         }

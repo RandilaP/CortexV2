@@ -826,26 +826,29 @@ struct FullChatWorkspaceView: View {
                                     Text(message.text)
                                         .textSelection(.enabled)
                                         .padding(12)
-                                        .glassEffect(
-                                            message.isUser
-                                                ? .regular.tint(.blue.opacity(0.45))
-                                                : .clear,
-                                            in: .rect(cornerRadius: 14)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .fill(message.isUser ? Color.blue.opacity(0.55) : Color.white.opacity(0.10))
                                         )
                                     
                                     if let telemetry = message.telemetry {
+                                        let isLocalZero = (telemetry.totalTokens == 0)
                                         HStack(spacing: 6) {
-                                            Image(systemName: "cpu")
-                                            Text("In: \(telemetry.inputTokens) • Out: \(telemetry.outputTokens)")
-                                            if telemetry.thoughtTokens > 0 {
-                                                Text("• Thought: \(telemetry.thoughtTokens)")
+                                            Image(systemName: isLocalZero ? "apple.logo" : "cpu")
+                                            Text(telemetry.modelUsed)
+                                                .fontWeight(.semibold)
+                                            if !isLocalZero {
+                                                Text("• In: \(telemetry.inputTokens) • Out: \(telemetry.outputTokens)")
+                                                if telemetry.thoughtTokens > 0 {
+                                                    Text("• Thought: \(telemetry.thoughtTokens)")
+                                                }
                                             }
-                                            Text("• Total: \(telemetry.totalTokens) tok")
+                                            Text("• \(telemetry.totalTokens) Gemini tok")
                                                 .fontWeight(.semibold)
                                             Text("(\(telemetry.latencyMs)ms)")
                                         }
                                         .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.65))
+                                        .foregroundStyle(isLocalZero ? .green.opacity(0.9) : .white.opacity(0.65))
                                         .padding(.horizontal, 4)
                                     }
                                 }

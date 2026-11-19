@@ -138,4 +138,58 @@ struct CortexV2Tests {
         let survivalTask = try engine.getSurvivalTask()
         #expect(survivalTask?.title == "Submit Mock Exam")
     }
+
+    // MARK: - 4. Action Plan Harness Tests
+
+    @Test("Validating a plan does not mutate the database")
+    func planValidationIsSideEffectFree() throws {
+        let (engine, db) = try makeTestEngine()
+        try engine.activateTrack(name: "Work", priority: 1)
+
+        let operation = PlanOperation(
+            kind: .addTask,
+            title: "Write report",
+            track: "Work",
+            minutes: 45
+        )
+        let steps = PlanValidator(db: db, engine: engine).validate([operation])
+
+        #expect(steps.count == 1)
+        #expect(steps[0].isValid)
+        #expect(try db.getAllTasks().isEmpty)
+    }
+
+    @Test("Executor applies only validated plan steps")
+    func planExecutorAppliesValidatedSteps() throws {
+        let (engine, db) = try makeTestEngine()
+        try engine.activateTrack(name: "Work", priority: 1)
+
+        let operation = PlanOperation(
+            kind: .addTask,
+            title: "Write report",
+            track: "Work",
+            minutes: 45
+        )
+        let steps = PlanValidator(db: db, engine: engine).validate([operation])
+        let outcome = PlanExecutor(db: db, engine: engine).execute(steps)
+
+        #expect(outcome.failed.isEmpty)
+        #expect(outcome.done.count == 1)
+        #expect(try db.getAllTasks().contains { $0.title == "Write report" })
+    }
+
+    @Test("Smart confirmation is required for destructive plans")
+    func destructivePlanRequiresConfirmation() throws {
+        let (engine, db) = try makeTestEngine()
+        try engine.activateTrack(name: "Work", priority: 1)
+        let task = try engine.addTask(title: "Delete me", trackName: "Work", estimatedMinutes: 15)
+
+        let operation = PlanOperation(kind: .deleteTask, title: task.title)
+        let steps = PlanValidator(db: db, engine: engine).validate([operation])
+        let plan = PendingPlan(userPrompt: "delete it", summary: steps[0].description, steps: steps)
+
+        #expect(plan.validSteps.count == 1)
+        #expect(ConfirmationPolicy.smart.requiresConfirmation(plan))
+        #expect(try db.getAllTasks().contains { $0.id == task.id })
+    }
 }

@@ -49,6 +49,7 @@ struct PlanOperation {
     var end: String = ""
     var days: [Int] = []
     var mode: String = ""
+    var priority: Int = 2
 }
 
 /// Everything a planner model returns for one user message.
@@ -85,6 +86,7 @@ struct ValidatedStep: Identifiable {
     var days: [Int] = []
     var mode: DailyMode = .normal
     var createsTrack: Bool = false
+    var priority: Int = 2
     
     var isValid: Bool { issue == nil }
 }
@@ -545,6 +547,7 @@ final class PlanValidator {
         }
         step.trackName = name
         step.createsTrack = true
+        step.priority = min(max(op.priority, 1), 5)
         ctx.plannedTrackNames[name.lowercased()] = name
         return step
     }
@@ -782,7 +785,7 @@ final class PlanExecutor {
             return "Added routine “\(routine.name)” (\(PlanValidator.dayNames(routine.daysOfWeek)))"
             
         case .createTrack:
-            let track = try engine.activateTrack(name: step.trackName, priority: 2)
+            let track = try engine.activateTrack(name: step.trackName, priority: step.priority)
             return "Track “\(track.name)” is active"
             
         case .pauseTrack:
