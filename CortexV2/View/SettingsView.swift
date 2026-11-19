@@ -9,16 +9,19 @@ import SwiftUI
 
 /// The native macOS Settings window (opened via `CortexV2 > Settings...` or `Cmd + ,`).
 struct SettingsView: View {
-    /// `@AppStorage` automatically saves and loads this string from macOS UserDefaults.
-    /// Any view using `@AppStorage("gemini_api_key")` will immediately update when this changes!
+    /// `@AppStorage` automatically saves and loads values from macOS UserDefaults.
     @AppStorage("gemini_api_key") private var apiKey: String = ""
+    @AppStorage("max_active_tracks") private var maxActiveTracks: Int = 2
+    @AppStorage("wake_minutes") private var wakeMinutes: Int = 420   // 07:00
+    @AppStorage("sleep_minutes") private var sleepMinutes: Int = 1380 // 23:00
     
     /// Toggles whether the API key is shown as dots (SecureField) or plain text (TextField).
     @State private var showKey: Bool = false
     
     var body: some View {
         Form {
-            Section {
+            // 1. Gemini API Key Section
+            Section("AI Assistant") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Gemini API Key")
                         .font(.headline)
@@ -63,8 +66,32 @@ struct SettingsView: View {
                     }
                 }
             }
+            
+            // 2. Guardrails & Waking Hours Section
+            Section("Engine Guardrails & Schedule") {
+                Stepper(value: $maxActiveTracks, in: 1...5) {
+                    HStack {
+                        Text("Max Active Tracks")
+                        Spacer()
+                        Text("\(maxActiveTracks)")
+                            .font(.headline.monospacedDigit())
+                    }
+                }
+                
+                Picker("Day Starts (Wake Time)", selection: $wakeMinutes) {
+                    ForEach(5...11, id: \.self) { hour in
+                        Text(String(format: "%02d:00", hour)).tag(hour * 60)
+                    }
+                }
+                
+                Picker("Day Ends (Sleep Time)", selection: $sleepMinutes) {
+                    ForEach(19...23, id: \.self) { hour in
+                        Text(String(format: "%02d:00", hour)).tag(hour * 60)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 160)
+        .frame(width: 480, height: 320)
     }
 }

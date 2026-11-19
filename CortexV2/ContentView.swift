@@ -7,440 +7,867 @@
 
 import SwiftUI
 
-/// Represents a single chat bubble in the right-hand chat pane.
-struct ChatMessage: Identifiable {
-    let id = UUID()
-    let isUser: Bool
-    let text: String
-}
-
-/// Lets the user switch the right-hand pane between the AI Chat and the SQLite Database Inspector.
-enum DetailTab: String, CaseIterable, Identifiable {
-    case chat = "Chat"
+/// Top-level navigation destinations in the Liquid Glass sidebar (matching your reference design).
+enum NavigationSection: String, CaseIterable, Identifiable {
+    case dashboard = "Dashboard"
+    case tasks = "Tasks"
+    case analytics = "Analytics"
     case database = "Database"
     
     var id: String { rawValue }
+    
+    var icon: String {
+        switch self {
+        case .dashboard: return "rectangle.split.2x1"
+        case .tasks: return "doc.text"
+        case .analytics: return "chart.line.uptrend.xyaxis"
+        case .database: return "cylinder.split.1x2"
+        }
+    }
 }
 
 struct ContentView: View {
-    // MARK: - Services
+    @Bindable var viewModel: CortexViewModel
     
-    /// Automatically stays in sync with the API key saved in SettingsView (`Cmd + ,`)
+    /// Automatically stays in sync with SettingsView (`Cmd + ,`)
     @AppStorage("gemini_api_key") private var apiKey: String = ""
+    @AppStorage("max_active_tracks") private var maxActiveTracks: Int = 2
+    @AppStorage("wake_minutes") private var wakeMinutes: Int = 420
+    @AppStorage("sleep_minutes") private var sleepMinutes: Int = 1380
     
-    private let gemini = GeminiService()
-    private let engine = CortexEngine()
-    private let db = AppDatabase.shared
-
-    // MARK: - Screen State (@State automatically redraws the UI when changed)
+    // Sidebar State (Matches the reference image: collapsible rail, expandable Tracks, search filter)
+    @State private var selectedSection: NavigationSection = .dashboard
+    @State private var selectedTrackId: UUID? = nil
+    @State private var isSidebarCollapsed: Bool = false
+    @State private var isTracksExpanded: Bool = true
+    @State private var searchText: String = ""
+    @State private var hoveredTrackId: UUID? = nil
     
-    /// Controls whether the right pane shows the Chat or the Database Inspector
-    @State private var selectedTab: DetailTab = .chat
-    
-    // Left Sidebar State
-    @State private var activeTracks: [Track] = []
-    @State private var pausedTracks: [Track] = []
-    @State private var freeSlots: [FreeSlot] = []
-    @State private var pendingTasks: [TodoTask] = []
-    @State private var dailyMode: DailyMode = .normal
-
-    // Right Chat State
-    @State private var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: "Cortex ready. What are we working on today?")
-    ]
-    @State private var inputText = ""
-    @State private var isSending = false
-
-    // MARK: - Main Layout
+    @Namespace private var glassNamespace
     
     var body: some View {
-        // NavigationSplitView gives us a native macOS sidebar with a collapse button in the toolbar
-        NavigationSplitView {
-            DashboardSidebarView(
-                dailyMode: dailyMode,
-                activeTracks: activeTracks,
-                pausedTracks: pausedTracks,
-                freeSlots: freeSlots,
-                pendingTasks: pendingTasks,
-                onToggleMode: toggleDailyMode,
-                onPauseTrack: pauseTrack,
-                onActivateTrack: activateTrack,
-                onCompleteTask: completeTask
+        ZStack {
+            // Deep Cobalt / Sapphire Liquid Background Canvas (matches the reference image)
+            LinearGradient(
+                colors: [
+                    Color(red: 0.03, green: 0.14, blue: 0.48),
+                    Color(red: 0.02, green: 0.24, blue: 0.68),
+                    Color(red: 0.02, green: 0.10, blue: 0.34)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
-            .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
-        } detail: {
-            Group {
-                switch selectedTab {
-                case .chat:
-                    ChatPaneView(
-                        messages: messages,
-                        inputText: $inputText,
-                        isSending: isSending,
-                        hasApiKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        onSend: sendMessage,
-                        onResetChat: resetChat
-                    )
-                case .database:
-                    DatabaseInspectorView()
-                        .navigationTitle("SQLite Database Inspector")
-                }
+            .ignoresSafeArea()
+            
+            // Main Horizontal Layout: Collapsible Liquid Glass Sidebar + Glass Detail Workspace
+            HStack(spacing: 16) {
+                liquidGlassSidebar
+                    .frame(width: isSidebarCollapsed ? 74 : 268)
+                    .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isSidebarCollapsed)
+                
+                detailWorkspace
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("View", selection: $selectedTab) {
-                        Label("Chat", systemImage: "bubble.left.and.bubble.right")
-                            .tag(DetailTab.chat)
-                        Label("Database", systemImage: "cylinder.split.1x2")
-                            .tag(DetailTab.database)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
-                }
-            }
+            .padding(16)
         }
-        .frame(minWidth: 780, minHeight: 500)
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 960, minHeight: 640)
         .onAppear {
-            refreshDashboard()
+            viewModel.refreshDashboard()
         }
-    }
-
-    // MARK: - Actions (Functions triggered by user clicks or chat)
-
-    /// Sends the user's message to Gemini on a background task, then refreshes the dashboard.
-    private func sendMessage() {
-        let prompt = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
-
-        messages.append(ChatMessage(isUser: true, text: prompt))
-        inputText = ""
-        isSending = true
-
-        Task {
-            do {
-                let reply = try await gemini.sendMessage(prompt)
-                messages.append(ChatMessage(isUser: false, text: reply))
-                isSending = false
-                refreshDashboard()
-            } catch {
-                messages.append(ChatMessage(isUser: false, text: "Error: \(error.localizedDescription)"))
-                isSending = false
-            }
-        }
+        .onChange(of: wakeMinutes) { viewModel.refreshDashboard() }
+        .onChange(of: sleepMinutes) { viewModel.refreshDashboard() }
     }
     
-    /// Clears the chat messages and resets Gemini's conversation history.
-    private func resetChat() {
-        gemini.resetConversation()
-        messages = [
-            ChatMessage(isUser: false, text: "Conversation reset. What are we working on?")
-        ]
-    }
-
-    /// Reads the latest tracks, tasks, mode, and free slots from SQLite and updates our @State properties.
-    private func refreshDashboard() {
-        do {
-            let allTracks = try db.getAllTracks()
-            activeTracks = allTracks.filter { $0.status == .active }
-            pausedTracks = allTracks.filter { $0.status != .active }
-            freeSlots = try engine.getFreeSlots(for: Date())
-            pendingTasks = try db.getAllTasks().filter { $0.status != .done }
-            dailyMode = try db.getDailyState(forDate: Date())?.mode ?? .normal
-        } catch {
-            print("Dashboard refresh error:", error)
-        }
-    }
+    // MARK: - 1. Collapsible Liquid Glass Sidebar (Matching Reference Design)
     
-    /// Lets the user click the mode badge in the sidebar to switch between Normal and Survival mode.
-    private func toggleDailyMode() {
-        let nextMode: DailyMode = (dailyMode == .normal) ? .survival : .normal
-        try? db.setDailyMode(nextMode, forDate: Date())
-        refreshDashboard()
-    }
-    
-    /// Lets the user pause a track directly from the sidebar.
-    private func pauseTrack(_ track: Track) {
-        _ = try? engine.setTrackStatus(name: track.name, status: .paused)
-        refreshDashboard()
-    }
-    
-    /// Lets the user re-activate a paused track from the sidebar (if under the 2-track limit).
-    private func activateTrack(_ track: Track) {
-        do {
-            try engine.activateTrack(track)
-            refreshDashboard()
-        } catch {
-            messages.append(
-                ChatMessage(
-                    isUser: false,
-                    text: "Can't activate '\(track.name)' — you already have 2 active tracks. Pause one first!"
-                )
-            )
-        }
-    }
-    
-    /// Lets the user check off a task directly in the sidebar.
-    private func completeTask(_ task: TodoTask) {
-        try? db.updateTaskStatus(id: task.id, status: .done)
-        refreshDashboard()
-    }
-}
-
-// MARK: - Subview 1: Left Sidebar (Dashboard)
-
-/// Displays the user's status, active tracks, free time slots, and pending tasks.
-struct DashboardSidebarView: View {
-    let dailyMode: DailyMode
-    let activeTracks: [Track]
-    let pausedTracks: [Track]
-    let freeSlots: [FreeSlot]
-    let pendingTasks: [TodoTask]
-    
-    // Callbacks that tell ContentView when the user clicks something
-    let onToggleMode: () -> Void
-    let onPauseTrack: (Track) -> Void
-    let onActivateTrack: (Track) -> Void
-    let onCompleteTask: (TodoTask) -> Void
-    
-    var body: some View {
-        List {
-            // 1. Daily Mode Section
-            Section("Status") {
-                HStack {
-                    Text("Mode")
-                    Spacer()
-                    Button(action: onToggleMode) {
-                        Text(dailyMode == .survival ? "SURVIVAL" : "Normal")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                dailyMode == .survival
-                                    ? Color.red.opacity(0.2)
-                                    : Color.green.opacity(0.2)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Click to toggle between Normal and Survival mode")
-                }
-            }
-
-            // 2. Active Tracks Section (Max 2)
-            Section("Active Tracks (\(activeTracks.count)/2)") {
-                if activeTracks.isEmpty {
-                    Text("No active tracks")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(activeTracks) { track in
-                        HStack {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 8, height: 8)
-                            Text(track.name)
-                            Spacer()
-                            Button("Pause") {
-                                onPauseTrack(track)
-                            }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            
-            // 3. Paused / Vaulted Tracks Section (Only shown if you have paused tracks)
-            if !pausedTracks.isEmpty {
-                Section("Paused Tracks") {
-                    ForEach(pausedTracks) { track in
-                        HStack {
-                            Text(track.name)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Activate") {
-                                onActivateTrack(track)
-                            }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                        }
-                    }
-                }
-            }
-
-            // 4. Free Time Slots Section
-            Section("Free Slots Today") {
-                if freeSlots.isEmpty {
-                    Text("No free slots left")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(freeSlots, id: \.startMinutes) { slot in
-                        HStack {
-                            Text(formatSlot(slot))
-                            Spacer()
-                            Text("\(slot.durationMinutes)m")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-
-            // 5. Pending Tasks Section
-            Section("Pending Tasks") {
-                if pendingTasks.isEmpty {
-                    Text("All clear")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(pendingTasks) { task in
-                        HStack(spacing: 8) {
-                            // Checkbox button to mark task as done
-                            Button {
-                                onCompleteTask(task)
-                            } label: {
-                                Image(systemName: "circle")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Mark '\(task.title)' as done")
-                            
-                            VStack(alignment: .leading) {
-                                Text(task.title)
-                                Text("\(task.estimatedMinutes) mins")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            
-                            Spacer()
-                            
-                            if task.isHardDeadline {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                                    .help("Hard Deadline")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .navigationTitle("Today's Plan")
-    }
-    
-    /// Converts minutes-from-midnight (e.g. 420) into "07:00 - 23:00"
-    private func formatSlot(_ slot: FreeSlot) -> String {
-        let startHour = slot.startMinutes / 60
-        let startMinute = slot.startMinutes % 60
-        let endHour = slot.endMinutes / 60
-        let endMinute = slot.endMinutes % 60
-        return String(format: "%02d:%02d - %02d:%02d", startHour, startMinute, endHour, endMinute)
-    }
-}
-
-// MARK: - Subview 2: Right Pane (Chat with Cortex)
-
-/// Displays the scrollable message history and the bottom text input bar.
-struct ChatPaneView: View {
-    let messages: [ChatMessage]
-    /// `@Binding` means this view can read AND edit `inputText` owned by `ContentView`
-    @Binding var inputText: String
-    let isSending: Bool
-    let hasApiKey: Bool
-    let onSend: () -> Void
-    let onResetChat: () -> Void
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            // Warning banner if no API key is set in Settings
-            if !hasApiKey {
-                HStack {
-                    Image(systemName: "key.fill")
-                        .foregroundStyle(.orange)
-                    Text("No Gemini API key configured.")
-                        .font(.callout)
-                    Spacer()
-                    SettingsLink {
-                        Text("Open Settings (⌘,)")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(10)
-                .background(Color.orange.opacity(0.15))
+    private var liquidGlassSidebar: some View {
+        GlassEffectContainer(spacing: 12) {
+            VStack(spacing: 12) {
+                // 1. Header: User Avatar + "Hello! Randila" + Collapse/Expand Button
+                sidebarHeader
+                
+                // 2. Search Bar ("Search... ⌘F") or Circle Search Icon when collapsed
+                sidebarSearchBar
+                
                 Divider()
-            }
-            
-            // Message History
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(messages) { message in
-                            ChatBubbleView(message: message)
-                                .id(message.id)
+                    .overlay(Color.white.opacity(0.12))
+                
+                // 3. Main Navigation Items
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 6) {
+                        // Dashboard Row
+                        sidebarNavRow(
+                            title: "Dashboard",
+                            icon: NavigationSection.dashboard.icon,
+                            isSelected: selectedSection == .dashboard && selectedTrackId == nil,
+                            badgeText: nil,
+                            badgeColor: .clear
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedSection = .dashboard
+                                selectedTrackId = nil
+                            }
                         }
                         
-                        if isSending {
-                            HStack {
+                        // Expandable "Tracks" Folder (like "Projects" in the reference image)
+                        tracksExpandableGroup
+                        
+                        // Tasks Row (with red count badge like "16" in reference image)
+                        sidebarNavRow(
+                            title: "Tasks",
+                            icon: NavigationSection.tasks.icon,
+                            isSelected: selectedSection == .tasks && selectedTrackId == nil,
+                            badgeText: "\(viewModel.orderedPendingTasks.count)",
+                            badgeColor: .red
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedSection = .tasks
+                                selectedTrackId = nil
+                            }
+                        }
+                        
+                        // Analytics / Token Logs Row
+                        sidebarNavRow(
+                            title: "Analytics",
+                            icon: NavigationSection.analytics.icon,
+                            isSelected: selectedSection == .analytics,
+                            badgeText: "+",
+                            badgeColor: .black.opacity(0.35)
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedSection = .analytics
+                                selectedTrackId = nil
+                            }
+                        }
+                        
+                        // Database Inspector Row
+                        sidebarNavRow(
+                            title: "Database",
+                            icon: NavigationSection.database.icon,
+                            isSelected: selectedSection == .database,
+                            badgeText: nil,
+                            badgeColor: .clear
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedSection = .database
+                                selectedTrackId = nil
+                            }
+                        }
+                    }
+                }
+                
+                Spacer(minLength: 0)
+                
+                Divider()
+                    .overlay(Color.white.opacity(0.12))
+                
+                // 4. Bottom Settings Link & Survival / AI Action Pill
+                VStack(spacing: 10) {
+                    SettingsLink {
+                        HStack(spacing: 12) {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 16, weight: .medium))
+                                .frame(width: 24)
+                            if !isSidebarCollapsed {
+                                Text("Settings")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                            }
+                        }
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Settings (⌘,)")
+                    
+                    // Bottom Glowing Liquid Glass Action Pill (like "✨ Get full access →" in reference image)
+                    Button {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                            viewModel.toggleDailyMode()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: viewModel.dailyMode == .survival ? "flame.fill" : "sparkles")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(viewModel.dailyMode == .survival ? .orange : .cyan)
+                            
+                            if !isSidebarCollapsed {
+                                Text(viewModel.dailyMode == .survival ? "Survival Active" : "Survival Mode")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                                Spacer()
+                            }
+                            
+                            Image(systemName: "arrow.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                        .padding(.horizontal, isSidebarCollapsed ? 12 : 16)
+                        .padding(.vertical, 12)
+                        .glassEffect(
+                            .regular
+                                .tint(viewModel.dailyMode == .survival ? .red.opacity(0.45) : .indigo.opacity(0.45))
+                                .interactive(),
+                            in: .capsule
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Survival Mode")
+                }
+            }
+            .padding(14)
+            .glassEffect(.regular.tint(.blue.opacity(0.28)), in: .rect(cornerRadius: 26))
+        }
+    }
+    
+    // MARK: - Sidebar Subcomponents
+    
+    private var sidebarHeader: some View {
+        HStack(spacing: 10) {
+            // Avatar Circle with Online Status Dot
+            ZStack(alignment: .bottomLeading) {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [.orange, .pink, .purple],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 40, height: 40)
+                    .overlay(
+                        Image(systemName: "brain.head.profile")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.white)
+                    )
+                
+                Circle()
+                    .fill(viewModel.dailyMode == .survival ? Color.red : Color.green)
+                    .frame(width: 11, height: 11)
+                    .overlay(Circle().stroke(Color.black.opacity(0.4), lineWidth: 1.5))
+            }
+            
+            if !isSidebarCollapsed {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hello!")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text("Cortex")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+            }
+            
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                    isSidebarCollapsed.toggle()
+                }
+            } label: {
+                Image(systemName: isSidebarCollapsed ? "sidebar.right" : "sidebar.left")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 26, height: 26)
+                    .glassEffect(.clear, in: .rect(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .help(isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar")
+        }
+    }
+    
+    private var sidebarSearchBar: some View {
+        Group {
+            if isSidebarCollapsed {
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                        isSidebarCollapsed = false
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 38)
+                        .glassEffect(.clear.interactive(), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .help("Search tasks & tracks")
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white.opacity(0.75))
+                    
+                    TextField("Search...", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                    
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text("⌘F")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.28))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .glassEffect(.clear, in: .capsule)
+            }
+        }
+    }
+    
+    private func sidebarNavRow(
+        title: String,
+        icon: String,
+        isSelected: Bool,
+        badgeText: String?,
+        badgeColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 22)
+                
+                if !isSidebarCollapsed {
+                    Text(title)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+                    
+                    Spacer()
+                    
+                    if let badgeText {
+                        Text(badgeText)
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(badgeColor))
+                    }
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: 3.5, height: 20)
+                }
+            }
+            .glassEffect(
+                isSelected ? .regular.tint(.blue.opacity(0.5)).interactive() : .identity,
+                in: .rect(cornerRadius: 12)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(title)
+    }
+    
+    private var tracksExpandableGroup: some View {
+        let allTracks = viewModel.activeTracks + viewModel.pausedTracks
+        let filteredTracks = searchText.isEmpty
+            ? allTracks
+            : allTracks.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
+        
+        return VStack(spacing: 4) {
+            // Parent Row ("Tracks" folder with "-" / "+" collapse pill)
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    isTracksExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 22)
+                    
+                    if !isSidebarCollapsed {
+                        Text("Tracks")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: isTracksExpanded ? "minus" : "plus")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.black.opacity(0.3)))
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+                .overlay(alignment: .leading) {
+                    if selectedTrackId != nil {
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: 3.5, height: 20)
+                    }
+                }
+                .glassEffect(
+                    isTracksExpanded ? .clear : .identity,
+                    in: .rect(cornerRadius: 12)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Focus Tracks (\(viewModel.activeTracks.count)/\(maxActiveTracks) active)")
+            
+            // Sub-items (Each Track with colored status dot + chevron, or floating glass pill when collapsed!)
+            if isTracksExpanded {
+                ForEach(filteredTracks) { track in
+                    let isTrackSelected = (selectedTrackId == track.id)
+                    let dotColor: Color = (track.status == .active) ? .green : .orange
+                    
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if selectedTrackId == track.id {
+                                selectedTrackId = nil
+                            } else {
+                                selectedTrackId = track.id
+                                selectedSection = .dashboard
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: 8, height: 8)
+                                .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1))
+                                .frame(width: 22)
+                            
+                            if !isSidebarCollapsed {
+                                Text(track.name)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(track.status == .active ? 0.95 : 0.6))
+                                    .lineLimit(1)
+                                
+                                Spacer()
+                                
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .frame(width: 20, height: 20)
+                                    .background(Circle().fill(Color.black.opacity(0.25)))
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+                        .glassEffect(
+                            isTrackSelected ? .regular.tint(.blue.opacity(0.45)) : .identity,
+                            in: .rect(cornerRadius: 10)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredTrackId = hovering ? track.id : nil
+                    }
+                    .popover(isPresented: Binding(
+                        get: { isSidebarCollapsed && hoveredTrackId == track.id },
+                        set: { if !$0 { hoveredTrackId = nil } }
+                    ), arrowEdge: .trailing) {
+                        Text(track.name)
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                    }
+                    .contextMenu {
+                        if track.status == .active {
+                            Button("Pause Track") {
+                                viewModel.pauseTrack(track)
+                            }
+                        } else {
+                            Button("Activate Track") {
+                                viewModel.activateTrack(track, maxLimit: maxActiveTracks)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    // MARK: - 2. Right-Hand Liquid Glass Detail Workspace
+    
+    private var detailWorkspace: some View {
+        Group {
+            switch selectedSection {
+            case .dashboard:
+                LiquidGlassDashboardView(
+                    viewModel: viewModel,
+                    maxActiveTracks: maxActiveTracks,
+                    hasApiKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    selectedTrackId: $selectedTrackId,
+                    searchText: searchText
+                )
+            case .tasks:
+                LiquidGlassTasksChatView(
+                    viewModel: viewModel,
+                    searchText: searchText
+                )
+            case .analytics:
+                TelemetryLogsView(viewModel: viewModel)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
+            case .database:
+                DatabaseInspectorView()
+                    .clipShape(RoundedRectangle(cornerRadius: 24))
+                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
+            }
+        }
+    }
+}
+
+// MARK: - 3. Simple Liquid Glass Dashboard View
+
+struct LiquidGlassDashboardView: View {
+    @Bindable var viewModel: CortexViewModel
+    let maxActiveTracks: Int
+    let hasApiKey: Bool
+    @Binding var selectedTrackId: UUID?
+    let searchText: String
+    
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                // Optional Missing API Key Banner
+                if !hasApiKey {
+                    HStack {
+                        Image(systemName: "key.fill")
+                            .foregroundStyle(.orange)
+                        Text("Paste your Gemini API key in Settings (⌘,) to enable AI scheduling.")
+                            .font(.callout)
+                        Spacer()
+                        SettingsLink {
+                            Text("Open Settings")
+                        }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(14)
+                    .glassEffect(.regular.tint(.orange.opacity(0.35)), in: .rect(cornerRadius: 16))
+                }
+                
+                // 1. Top Compact Greeting + 3 Simple Liquid Glass Stat Pills
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Date().formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .textCase(.uppercase)
+                        
+                        if let trackId = selectedTrackId {
+                            HStack(spacing: 8) {
+                                Text(viewModel.trackName(for: trackId))
+                                    .font(.title2.bold())
+                                Button("Show All") {
+                                    selectedTrackId = nil
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                            }
+                        } else {
+                            Text(viewModel.dailyMode == .survival ? "Survival Focus" : "Today's Overview")
+                                .font(.title2.bold())
+                        }
+                    }
+                    
+                    Spacer()
+                    
+                    HStack(spacing: 10) {
+                        glassStatBadge(
+                            icon: "folder.fill",
+                            label: "\(viewModel.activeTracks.count)/\(maxActiveTracks) Tracks"
+                        )
+                        glassStatBadge(
+                            icon: "clock.fill",
+                            label: "\(viewModel.totalFreeMinutesToday / 60)h \(viewModel.totalFreeMinutesToday % 60)m Free"
+                        )
+                        glassStatBadge(
+                            icon: "cpu",
+                            label: "\(viewModel.totalTokensUsed) Tok"
+                        )
+                    }
+                }
+                
+                // 2. Main Two-Column Liquid Glass Content:
+                // Left: Timetable / Ordered To-Do + Active Now Widget
+                // Right: Streamlined Cortex Chat Card + Free Time Windows
+                HStack(alignment: .top, spacing: 18) {
+                    TodayScheduleWidgetView(viewModel: viewModel)
+                        .frame(maxWidth: .infinity)
+                    
+                    VStack(alignment: .leading, spacing: 16) {
+                        glassChatCard
+                        glassFreeSlotsCard
+                    }
+                    .frame(width: 330)
+                }
+            }
+            .padding(4)
+        }
+    }
+    
+    private func glassStatBadge(icon: String, label: String) -> some View {
+        Label(label, systemImage: icon)
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .glassEffect(.regular.tint(.blue.opacity(0.25)), in: .capsule)
+    }
+    
+    private var glassChatCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Cortex AI", systemImage: "sparkles")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    viewModel.resetChat()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Reset Conversation")
+            }
+            
+            // Recent Messages Feed
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(viewModel.messages.suffix(5)) { message in
+                            VStack(alignment: message.isUser ? .trailing : .leading, spacing: 3) {
+                                HStack {
+                                    if message.isUser { Spacer() }
+                                    Text(message.text)
+                                        .font(.callout)
+                                        .textSelection(.enabled)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .glassEffect(
+                                            message.isUser
+                                                ? .regular.tint(.blue.opacity(0.45))
+                                                : .clear,
+                                            in: .rect(cornerRadius: 14)
+                                        )
+                                    if !message.isUser { Spacer() }
+                                }
+                                
+                                if let tel = message.telemetry, tel.totalTokens > 0 {
+                                    Text("\(tel.totalTokens) tok • \(tel.latencyMs)ms")
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.55))
+                                        .padding(.horizontal, 4)
+                                }
+                            }
+                            .id(message.id)
+                        }
+                        
+                        if viewModel.isSending {
+                            HStack(spacing: 6) {
                                 ProgressView()
                                     .controlSize(.small)
-                                Text("Cortex is thinking...")
+                                Text("Thinking...")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 10)
                         }
                     }
-                    .padding()
                 }
-                .onChange(of: messages.count) {
-                    if let last = messages.last {
+                .frame(minHeight: 170, maxHeight: 230)
+                .onChange(of: viewModel.messages.count) {
+                    if let last = viewModel.messages.last {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
             }
-
-            Divider()
-
-            // Bottom Input Bar
-            HStack {
-                TextField("Tell Cortex what you need...", text: $inputText)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(onSend)
-                    .disabled(isSending)
-
-                Button("Send", action: onSend)
-                    .disabled(inputText.trimmingCharacters(in: .whitespaces).isEmpty || isSending)
+            
+            // Glass Input Pill
+            HStack(spacing: 8) {
+                TextField("Ask Cortex...", text: $viewModel.inputText)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .onSubmit {
+                        viewModel.sendMessage()
+                    }
+                    .disabled(viewModel.isSending)
+                
+                Button {
+                    viewModel.sendMessage()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.title3)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.cyan)
+                .disabled(viewModel.inputText.trimmingCharacters(in: .whitespaces).isEmpty || viewModel.isSending)
             }
-            .padding()
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .glassEffect(.clear, in: .capsule)
         }
-        .navigationTitle("Cortex Assistant")
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button("New Chat", systemImage: "arrow.counterclockwise", action: onResetChat)
-                    .help("Reset conversation memory")
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+    
+    private var glassFreeSlotsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Free Windows", systemImage: "clock")
+                    .font(.headline)
+                Spacer()
+                Text("\(viewModel.totalFreeMinutesToday)m")
+                    .font(.caption.monospacedDigit().bold())
+                    .foregroundStyle(.cyan)
             }
+            
+            if viewModel.freeSlots.isEmpty {
+                Text("No free slots remaining today.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(viewModel.freeSlots, id: \.startMinutes) { slot in
+                    HStack {
+                        Text(CortexViewModel.formatTimeRange(start: slot.startMinutes, end: slot.endMinutes))
+                            .font(.caption.monospacedDigit())
+                        Spacer()
+                        Text("\(slot.durationMinutes)m")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .glassEffect(.regular.tint(.cyan.opacity(0.3)), in: .capsule)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    }
+}
+
+// MARK: - 4. Liquid Glass Tasks & Full Chat View
+
+struct LiquidGlassTasksChatView: View {
+    @Bindable var viewModel: CortexViewModel
+    let searchText: String
+    
+    var body: some View {
+        HStack(spacing: 16) {
+            TodayScheduleWidgetView(viewModel: viewModel)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            
+            FullChatWorkspaceView(viewModel: viewModel, hasApiKey: true)
+                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
 
-// MARK: - Subview 3: Single Chat Bubble
+// MARK: - 5. Full Chat Workspace
 
-struct ChatBubbleView: View {
-    let message: ChatMessage
+struct FullChatWorkspaceView: View {
+    @Bindable var viewModel: CortexViewModel
+    let hasApiKey: Bool
     
     var body: some View {
-        HStack {
-            if message.isUser { Spacer() }
+        VStack(spacing: 0) {
+            HStack {
+                Label("Cortex Assistant", systemImage: "sparkles")
+                    .font(.headline)
+                Spacer()
+                Button("Reset", systemImage: "arrow.counterclockwise") {
+                    viewModel.resetChat()
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
+            .padding(16)
             
-            Text(message.text)
-                .textSelection(.enabled) // Lets you highlight & copy text on macOS
-                .padding(10)
-                .background(
-                    message.isUser
-                        ? Color.accentColor.opacity(0.2)
-                        : Color.secondary.opacity(0.15)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+            Divider().overlay(Color.white.opacity(0.1))
             
-            if !message.isUser { Spacer() }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(viewModel.messages) { message in
+                            HStack {
+                                if message.isUser { Spacer() }
+                                VStack(alignment: message.isUser ? .trailing : .leading, spacing: 4) {
+                                    Text(message.text)
+                                        .textSelection(.enabled)
+                                        .padding(12)
+                                        .glassEffect(
+                                            message.isUser
+                                                ? .regular.tint(.blue.opacity(0.45))
+                                                : .clear,
+                                            in: .rect(cornerRadius: 14)
+                                        )
+                                    
+                                    if let telemetry = message.telemetry {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "cpu")
+                                            Text("In: \(telemetry.inputTokens) • Out: \(telemetry.outputTokens)")
+                                            if telemetry.thoughtTokens > 0 {
+                                                Text("• Thought: \(telemetry.thoughtTokens)")
+                                            }
+                                            Text("• Total: \(telemetry.totalTokens) tok")
+                                                .fontWeight(.semibold)
+                                            Text("(\(telemetry.latencyMs)ms)")
+                                        }
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.65))
+                                        .padding(.horizontal, 4)
+                                    }
+                                }
+                                if !message.isUser { Spacer() }
+                            }
+                            .id(message.id)
+                        }
+                    }
+                    .padding(16)
+                }
+                .onChange(of: viewModel.messages.count) {
+                    if let last = viewModel.messages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+            
+            HStack(spacing: 10) {
+                TextField("Ask Cortex to add tasks, routines, or schedule blocks...", text: $viewModel.inputText)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        viewModel.sendMessage()
+                    }
+                    .disabled(viewModel.isSending)
+                
+                Button("Send") {
+                    viewModel.sendMessage()
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(viewModel.inputText.trimmingCharacters(in: .whitespaces).isEmpty || viewModel.isSending)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .glassEffect(.clear, in: .capsule)
+            .padding(16)
         }
     }
 }

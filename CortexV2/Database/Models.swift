@@ -75,3 +75,22 @@ struct Draft: FetchableRecord, PersistableRecord, Codable, Identifiable {
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 }
+/// Records every Gemini API interaction, tool call, latency, and token usage (`input`, `output`, `thought`, `total`)
+/// so you can audit system behavior and token consumption in real time.
+struct AIInteractionLog: FetchableRecord, PersistableRecord, Codable, Identifiable {
+    var id: UUID = UUID()
+    var interactionId: String?
+    var model: String
+    var userPrompt: String
+    var toolCallsSummary: String?
+    var responseText: String
+    var inputTokens: Int
+    var outputTokens: Int
+    var thoughtTokens: Int
+    var totalTokens: Int
+    var latencyMs: Int
+    var isError: Bool
+    var createdAt: Date = Date()
+}
+
+

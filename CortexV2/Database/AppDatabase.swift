@@ -15,16 +15,25 @@ final class AppDatabase {
     private static let appGroupID: String = "group.com.randila.cortex2"
     
     private init() throws {
-            guard let containerURL = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: Self.appGroupID
-            ) else {
-                fatalError("App Group '\(Self.appGroupID)' not configured in Xcode.")
-            }
-
-            let dbURL = containerURL.appendingPathComponent("cortex.sqlite")
-            dbPool = try DatabasePool(path: dbURL.path)
-            try migrator.migrate(dbPool)
+        guard let containerURL = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: Self.appGroupID
+        ) else {
+            fatalError("App Group '\(Self.appGroupID)' not configured in Xcode.")
         }
+
+        let dbURL = containerURL.appendingPathComponent("cortex.sqlite")
+        dbPool = try DatabasePool(path: dbURL.path)
+        try migrator.migrate(dbPool)
+    }
+    
+    /// Creates an isolated, temporary SQLite database in a temporary directory for unit testing.
+    /// This guarantees unit tests never touch or overwrite your real app data!
+    init(testDatabaseAt customURL: URL? = nil) throws {
+        let dbURL = customURL ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("cortex_test_\(UUID().uuidString).sqlite")
+        dbPool = try DatabasePool(path: dbURL.path)
+        try migrator.migrate(dbPool)
+    }
     
     private var migrator: DatabaseMigrator {
             var migrator = DatabaseMigrator()
@@ -80,6 +89,24 @@ final class AppDatabase {
                     t.column("postDraft", .text)
                     t.column("createdAt", .datetime).notNull()
                     t.column("updatedAt", .datetime).notNull()
+                }
+            }
+            
+            migrator.registerMigration("v2_ai_interaction_logs") { db in
+                try db.create(table: "aiInteractionLog") { t in
+                    t.column("id", .blob).primaryKey()
+                    t.column("interactionId", .text)
+                    t.column("model", .text).notNull()
+                    t.column("userPrompt", .text).notNull()
+                    t.column("toolCallsSummary", .text)
+                    t.column("responseText", .text).notNull()
+                    t.column("inputTokens", .integer).notNull()
+                    t.column("outputTokens", .integer).notNull()
+                    t.column("thoughtTokens", .integer).notNull()
+                    t.column("totalTokens", .integer).notNull()
+                    t.column("latencyMs", .integer).notNull()
+                    t.column("isError", .boolean).notNull()
+                    t.column("createdAt", .datetime).notNull()
                 }
             }
 

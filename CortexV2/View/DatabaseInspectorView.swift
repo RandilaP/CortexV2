@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-/// Represents each of the 6 SQLite tables in `cortex.sqlite` so you can switch between them.
+/// Represents each of the 7 SQLite tables in `cortex.sqlite` so you can switch between them.
 enum DatabaseTableTab: String, CaseIterable, Identifiable {
     case tracks = "Tracks"
     case tasks = "Tasks"
@@ -15,6 +15,7 @@ enum DatabaseTableTab: String, CaseIterable, Identifiable {
     case routines = "Routines"
     case scheduleBlocks = "Blocks"
     case drafts = "Drafts"
+    case aiLogs = "AI Logs"
     
     var id: String { rawValue }
     
@@ -26,6 +27,7 @@ enum DatabaseTableTab: String, CaseIterable, Identifiable {
         case .routines: return "repeat"
         case .scheduleBlocks: return "calendar.day.timeline.left"
         case .drafts: return "doc.text"
+        case .aiLogs: return "cpu"
         }
     }
 }
@@ -43,6 +45,7 @@ struct DatabaseInspectorView: View {
     @State private var routines: [Routine] = []
     @State private var scheduleBlocks: [ScheduleBlock] = []
     @State private var drafts: [Draft] = []
+    @State private var aiLogs: [AIInteractionLog] = []
     
     @State private var errorMessage: String?
     
@@ -91,6 +94,8 @@ struct DatabaseInspectorView: View {
                     scheduleBlocksTableView
                 case .drafts:
                     draftsTableView
+                case .aiLogs:
+                    aiLogsTableView
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -314,6 +319,61 @@ struct DatabaseInspectorView: View {
         }
     }
     
+    // MARK: - 7. AI Interaction Logs Table (`aiInteractionLog`)
+    
+    private var aiLogsTableView: some View {
+        Table(aiLogs) {
+            TableColumn("Time") { log in
+                Text(log.createdAt.formatted(date: .omitted, time: .standard))
+                    .font(.caption.monospacedDigit())
+            }
+            .width(80)
+            TableColumn("Prompt", value: \.userPrompt)
+            TableColumn("Tools Called") { log in
+                Text(log.toolCallsSummary ?? "—")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(log.toolCallsSummary == nil ? Color.secondary : Color.blue)
+            }
+            TableColumn("In Tok") { log in
+                Text("\(log.inputTokens)")
+                    .monospacedDigit()
+            }
+            .width(58)
+            TableColumn("Out Tok") { log in
+                Text("\(log.outputTokens)")
+                    .monospacedDigit()
+            }
+            .width(62)
+            TableColumn("Thought") { log in
+                Text("\(log.thoughtTokens)")
+                    .monospacedDigit()
+            }
+            .width(62)
+            TableColumn("Total Tok") { log in
+                Text("\(log.totalTokens)")
+                    .font(.caption.monospacedDigit().bold())
+            }
+            .width(70)
+            TableColumn("Latency") { log in
+                Text("\(log.latencyMs)ms")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .width(68)
+            TableColumn("Actions") { log in
+                Button(role: .destructive) {
+                    try? db.deleteInteractionLog(log)
+                    reloadAllTables()
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.borderless)
+            }
+            .width(50)
+        }
+    }
+    
     // MARK: - Helper Functions
     
     func reloadAllTables() {
@@ -325,6 +385,7 @@ struct DatabaseInspectorView: View {
             routines = try db.getAllRoutines()
             scheduleBlocks = try db.getAllBlocks()
             drafts = try db.getAllDrafts()
+            aiLogs = try db.getAllInteractionLogs()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -338,6 +399,7 @@ struct DatabaseInspectorView: View {
         case .routines: return routines.count
         case .scheduleBlocks: return scheduleBlocks.count
         case .drafts: return drafts.count
+        case .aiLogs: return aiLogs.count
         }
     }
     

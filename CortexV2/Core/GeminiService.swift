@@ -6,13 +6,30 @@
 //
 
 import Foundation
+import OSLog
 
-/// Handles talking to Google's Gemini API and letting Gemini run local functions ("tools")
-/// inside `CortexEngine`.
+/// Holds token usage and telemetry for a single user message turn (including any multi-step tool calls).
+struct GeminiTurnTelemetry {
+    var interactionId: String?
+    var inputTokens: Int = 0
+    var outputTokens: Int = 0
+    var thoughtTokens: Int = 0
+    var totalTokens: Int = 0
+    var latencyMs: Int = 0
+    var toolCallsExecuted: [String] = []
+    var isError: Bool = false
+}
+
+/// Handles talking to Google's Gemini API, running local functions ("tools") inside `CortexEngine`,
+/// and recording detailed OSLog + SQLite token & latency telemetry.
 final class GeminiService {
     private let engine: CortexEngine
+    private let db: AppDatabase
     private let model = "gemini-3.5-flash-lite"
     private let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!
+    
+    /// Native Apple unified logger (visible in Xcode Console & macOS Console.app)
+    private let logger = Logger(subsystem: "com.randila.CortexV2", category: "GeminiService")
     
     /// Stores the ID of the last response from Gemini so the AI remembers the conversation history.
     private var lastInteractionId: String?
@@ -28,24 +45,37 @@ final class GeminiService {
         return ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? ""
     }
     
-    init(engine: CortexEngine = CortexEngine()) {
+    init(engine: CortexEngine = CortexEngine(), db: AppDatabase = .shared) {
         self.engine = engine
+        self.db = db
     }
     
     /// Clears the conversation memory if you want to start a fresh chat.
     func resetConversation() {
+        logger.info("Resetting Gemini conversation memory (previous ID: \(self.lastInteractionId ?? "none", privacy: .public))")
         lastInteractionId = nil
     }
     
-    // MARK: - 1. Main Chat Loop
+    // MARK: - 1. Main Chat Loop (With Token & Latency Logging)
     
-    /// Sends the user's message to Gemini.
-    /// If Gemini decides it needs to call one or more tools (like adding a task or checking free slots),
-    /// we run those tools locally and send the results back to Gemini until it gives a final text reply.
+    /// Sends the user's message to Gemini, executes any requested tools, and logs full token usage to SQLite & OSLog.
     func sendMessage(_ userPrompt: String) async throws -> String {
+        let (_, reply) = try await sendMessageWithTelemetry(userPrompt)
+        return reply
+    }
+    
+    /// Same as `sendMessage(_:)`, but also returns `GeminiTurnTelemetry` so the UI can display token badges on chat bubbles.
+    func sendMessageWithTelemetry(_ userPrompt: String) async throws -> (telemetry: GeminiTurnTelemetry, reply: String) {
+        let turnStart = Date()
+        var telemetry = GeminiTurnTelemetry()
+        
         guard !apiKey.isEmpty else {
-            return "Missing Gemini API Key. Open Settings (Cmd + ,) and paste your Google AI Studio key."
+            let msg = "Missing Gemini API Key. Open Settings (Cmd + ,) and paste your Google AI Studio key."
+            telemetry.isError = true
+            return (telemetry, msg)
         }
+        
+        logger.info("➡️ Sending user prompt to Gemini (\(self.model, privacy: .public)): '\(userPrompt, privacy: .public)'")
         
         // Step 1: Send the user's text to Gemini, linking to `lastInteractionId` for conversation memory
         var response = try await sendRequestToGemini(
@@ -53,27 +83,33 @@ final class GeminiService {
             previousInteractionId: lastInteractionId
         )
         
-        // Save the interaction ID from Gemini so future turns remember this chat
+        accumulateUsage(from: response, into: &telemetry)
+        
         if let newId = response["id"] as? String {
             lastInteractionId = newId
+            telemetry.interactionId = newId
         }
         
         // Step 2: Check if Gemini asked to call any tools.
-        // We loop up to 5 times in case Gemini chains multiple tool calls one after another.
         var remainingToolRounds = 5
         while remainingToolRounds > 0 {
             remainingToolRounds -= 1
             
             let toolCalls = extractToolCalls(from: response)
             if toolCalls.isEmpty {
-                // Gemini didn't ask for any tools — we have our final answer!
                 break
             }
             
             // Step 3: Run each tool Gemini asked for and collect the results
             var toolResultsPayload: [[String: Any]] = []
             for call in toolCalls {
+                let argsDescription = call.arguments.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
+                let callSummary = "\(call.name)(\(argsDescription))"
+                telemetry.toolCallsExecuted.append(callSummary)
+                
+                logger.info("🛠️ Executing tool: \(callSummary, privacy: .public)")
                 let outputText = runLocalTool(name: call.name, args: call.arguments)
+                logger.info("🛠️ Tool result for \(call.name, privacy: .public): \(outputText, privacy: .public)")
                 
                 toolResultsPayload.append([
                     "type": "function_result",
@@ -89,16 +125,85 @@ final class GeminiService {
                 previousInteractionId: lastInteractionId
             )
             
+            accumulateUsage(from: response, into: &telemetry)
+            
             if let newId = response["id"] as? String {
                 lastInteractionId = newId
+                telemetry.interactionId = newId
             }
         }
         
         // Step 5: Pull the plain text reply out of Gemini's JSON response
-        return extractReplyText(from: response)
+        let replyText = extractReplyText(from: response)
+        if replyText.hasPrefix("API Error:") || replyText.hasPrefix("Failed to parse") {
+            telemetry.isError = true
+        }
+        
+        telemetry.latencyMs = Int(Date().timeIntervalSince(turnStart) * 1000)
+        
+        logger.info("""
+        ✅ Gemini turn complete in \(telemetry.latencyMs)ms | \
+        Tokens: in=\(telemetry.inputTokens) out=\(telemetry.outputTokens) \
+        thought=\(telemetry.thoughtTokens) total=\(telemetry.totalTokens) | \
+        Tools=\(telemetry.toolCallsExecuted.joined(separator: "; "), privacy: .public)
+        """)
+        
+        // Step 6: Persist log entry into SQLite (`aiInteractionLog` table)
+        let logEntry = AIInteractionLog(
+            interactionId: telemetry.interactionId,
+            model: model,
+            userPrompt: userPrompt,
+            toolCallsSummary: telemetry.toolCallsExecuted.isEmpty ? nil : telemetry.toolCallsExecuted.joined(separator: " → "),
+            responseText: replyText,
+            inputTokens: telemetry.inputTokens,
+            outputTokens: telemetry.outputTokens,
+            thoughtTokens: telemetry.thoughtTokens,
+            totalTokens: telemetry.totalTokens,
+            latencyMs: telemetry.latencyMs,
+            isError: telemetry.isError
+        )
+        try? db.saveInteractionLog(logEntry)
+        
+        return (telemetry, replyText)
     }
     
-    // MARK: - 2. Parsing Gemini's Response
+    // MARK: - 2. Parsing Token Usage & Responses
+    
+    /// Extracts token counts from Gemini's `"usage"` (or `"usageMetadata"`) dictionary and adds them to the turn's telemetry.
+    private func accumulateUsage(from json: [String: Any], into telemetry: inout GeminiTurnTelemetry) {
+        let usageDict = (json["usage"] as? [String: Any])
+            ?? (json["usage_metadata"] as? [String: Any])
+            ?? (json["usageMetadata"] as? [String: Any])
+        
+        guard let usage = usageDict else { return }
+        
+        let inTok = intValue(from: usage["total_input_tokens"])
+            ?? intValue(from: usage["input_tokens"])
+            ?? intValue(from: usage["promptTokenCount"])
+            ?? intValue(from: usage["prompt_tokens"])
+            ?? 0
+        
+        let outTok = intValue(from: usage["total_output_tokens"])
+            ?? intValue(from: usage["output_tokens"])
+            ?? intValue(from: usage["candidatesTokenCount"])
+            ?? intValue(from: usage["completion_tokens"])
+            ?? 0
+        
+        let thoughtTok = intValue(from: usage["total_thought_tokens"])
+            ?? intValue(from: usage["thought_tokens"])
+            ?? intValue(from: usage["thoughtsTokenCount"])
+            ?? intValue(from: usage["reasoning_tokens"])
+            ?? 0
+        
+        let totalTok = intValue(from: usage["total_tokens"])
+            ?? intValue(from: usage["totalTokenCount"])
+            ?? (inTok + outTok + thoughtTok)
+        
+        telemetry.inputTokens += inTok
+        telemetry.outputTokens += outTok
+        telemetry.thoughtTokens += thoughtTok
+        telemetry.totalTokens += totalTok
+    }
     
     /// A simple struct representing one tool call requested by Gemini.
     private struct ToolCallRequest {
@@ -127,33 +232,15 @@ final class GeminiService {
     }
     
     /// Pulls the final human-readable message out of Gemini's JSON response.
-    ///
-    /// Why you were seeing `"Done."` before:
-    /// In the Gemini Interactions API (`Api-Revision: 2026-05-20`), the model's reply inside `steps`
-    /// has `"type": "model_output"` and stores its text inside a nested `"content"` array:
-    /// ```json
-    /// {
-    ///   "type": "model_output",
-    ///   "content": [
-    ///     { "type": "text", "text": "Here is your plan..." }
-    ///   ]
-    /// }
-    /// ```
-    /// The old code was looking for a step with `"type": "text"`, which doesn't exist at the top level of `steps`,
-    /// so it always fell through to the fallback `"Done."`!
     private func extractReplyText(from json: [String: Any]) -> String {
-        // 1. Check top-level output_text if present
         if let text = json["output_text"] as? String, !text.isEmpty {
             return text
         }
         
-        // 2. Look inside `steps` for `"model_output"` (or `"text"`) steps
         if let steps = json["steps"] as? [[String: Any]] {
-            // Walk backwards from the last step to find the latest model output
             for step in steps.reversed() {
                 let stepType = step["type"] as? String
                 
-                // Standard Interactions API format: step.type == "model_output" -> step.content -> [{type: "text", text: "..."}]
                 if stepType == "model_output",
                    let contentArray = step["content"] as? [[String: Any]] {
                     let texts = contentArray.compactMap { block -> String? in
@@ -166,7 +253,6 @@ final class GeminiService {
                     }
                 }
                 
-                // Fallback if a step directly has a "text" field (and isn't an internal "thought" step)
                 if stepType != "thought",
                    let directText = step["text"] as? String,
                    !directText.isEmpty {
@@ -175,21 +261,18 @@ final class GeminiService {
             }
         }
         
-        // 3. Fallback for legacy `outputs` array format just in case
         if let outputs = json["outputs"] as? [[String: Any]],
            let lastText = outputs.last(where: { ($0["type"] as? String) == "text" })?["text"] as? String,
            !lastText.isEmpty {
             return lastText
         }
         
-        print("Unrecognized Gemini response structure:", json)
+        logger.warning("⚠️ Unrecognized Gemini response structure: \(String(describing: json), privacy: .public)")
         return "Done."
     }
     
     // MARK: - 3. Networking (HTTP POST to Gemini)
     
-    /// Builds a dynamic system prompt that includes today's real date, weekday, local time,
-    /// and a live snapshot of the SQLite database so Gemini never has to guess.
     private func buildSystemInstruction() -> String {
         let now = Date()
         
@@ -201,7 +284,7 @@ final class GeminiService {
         
         return """
         You are Cortex, a strict personal traffic controller. Keep replies short and direct.
-        Always enforce the engine's guardrails (maximum 2 active tracks).
+        Always enforce the engine's guardrails (maximum \(engine.maxActiveTracksLimit) active tracks).
         
         CURRENT DATE & LOCAL TIME:
         \(currentDateTimeString)
@@ -234,13 +317,17 @@ final class GeminiService {
         request.setValue("2026-05-20", forHTTPHeaderField: "Api-Revision")
         request.httpBody = try JSONSerialization.data(withJSONObject: requestBody)
         
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, httpResponse) = try await URLSession.shared.data(for: request)
+        let statusCode = (httpResponse as? HTTPURLResponse)?.statusCode ?? 0
+        
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            logger.error("❌ Failed to decode JSON from Gemini (HTTP \(statusCode))")
             return ["output_text": "Failed to parse response from Gemini."]
         }
         
         if let error = json["error"] as? [String: Any],
            let message = error["message"] as? String {
+            logger.error("❌ Gemini API Error (HTTP \(statusCode)): \(message, privacy: .public)")
             return ["output_text": "API Error: \(message)"]
         }
         
@@ -249,7 +336,6 @@ final class GeminiService {
     
     // MARK: - 4. Running Local Swift Tools
     
-    /// Matches the tool name Gemini asked for and calls the corresponding method on `CortexEngine`.
     private func runLocalTool(name: String, args: [String: Any]) -> String {
         do {
             switch name {
@@ -277,6 +363,15 @@ final class GeminiService {
                     return "Survival mode active. Single priority: \(task.title) (\(task.estimatedMinutes) mins)."
                 }
                 return "Survival mode active. No pending tasks found."
+                
+            case "set_daily_mode":
+                let modeStr = (args["mode"] as? String ?? "normal").lowercased()
+                let mode: DailyMode = (modeStr == "survival") ? .survival : .normal
+                try engine.setDailyMode(mode, for: Date())
+                if mode == .survival, let topTask = try engine.pickTopSurvivalTask() {
+                    return "Switched to SURVIVAL mode. Single priority task: '\(topTask.title)' (\(topTask.estimatedMinutes)m)."
+                }
+                return "Switched daily mode to '\(mode.rawValue)'."
                 
             case "add_task":
                 let title = args["title"] as? String ?? "Untitled Task"
@@ -307,15 +402,55 @@ final class GeminiService {
                 }
                 return "Could not find a pending task matching '\(title)'."
                 
+            case "add_routine":
+                let name = args["name"] as? String ?? "Routine"
+                let startTime = args["start_time"] as? String ?? "09:00"
+                let endTime = args["end_time"] as? String ?? "10:00"
+                let isMovable = args["is_movable"] as? Bool ?? false
+                
+                var days: [Int] = []
+                if let rawArray = args["days_of_week"] as? [Any] {
+                    days = rawArray.compactMap { intValue(from: $0) }
+                }
+                
+                let routine = try engine.addRoutine(
+                    name: name,
+                    daysOfWeek: days,
+                    startTime: startTime,
+                    endTime: endTime,
+                    isMovable: isMovable
+                )
+                return "Success: Added routine '\(routine.name)' (\(startTime)-\(endTime)) on days \(routine.daysOfWeek)."
+                
+            case "schedule_block":
+                let startTime = args["start_time"] as? String ?? ""
+                let endTime = args["end_time"] as? String ?? ""
+                let taskTitle = args["task_title"] as? String
+                
+                let result = try engine.scheduleBlock(
+                    startTime: startTime,
+                    endTime: endTime,
+                    taskTitle: taskTitle,
+                    date: Date()
+                )
+                if let linked = result.linkedTaskTitle {
+                    return "Success: Scheduled '\(linked)' today from \(startTime) to \(endTime)."
+                }
+                return "Success: Blocked time today from \(startTime) to \(endTime)."
+                
             default:
                 return "Unknown tool: \(name)"
             }
+        } catch CortexError.invalidTimeFormat(let value) {
+            return "BLOCKED: Invalid time format '\(value)'. Please use 24-hour HH:mm format (e.g. '09:00' or '14:30')."
+        } catch CortexError.invalidTimeRange(let start, let end) {
+            return "BLOCKED: End time '\(end)' must be after start time '\(start)'."
         } catch CortexError.trackNotFound(let available) {
             let list = available.isEmpty ? "none" : available.joined(separator: ", ")
             return "BLOCKED: Track not found. Available tracks: \(list). Ask the user which track to use or activate one first."
-        } catch CortexError.maxActiveTracksReached(let current) {
+        } catch CortexError.maxActiveTracksReached(let limit, let current) {
             let names = current.map { $0.name }.joined(separator: ", ")
-            return "BLOCKED: Max 2 active tracks reached. Currently active: \(names). Ask the user which one to pause using pause_track."
+            return "BLOCKED: Max \(limit) active tracks reached. Currently active: \(names). Ask the user which one to pause using pause_track."
         } catch {
             return "Error: \(error.localizedDescription)"
         }
@@ -323,7 +458,6 @@ final class GeminiService {
     
     // MARK: - 5. Tool Menu Sent to Gemini
     
-    /// Tells Gemini what functions exist in our app and what parameters they expect.
     private var toolDeclarations: [[String: Any]] {
         [
             [
@@ -335,7 +469,7 @@ final class GeminiService {
             [
                 "type": "function",
                 "name": "activate_track",
-                "description": "Activates or creates a focus track. Enforces the max 2 active tracks rule.",
+                "description": "Activates or creates a focus track. Enforces the max active tracks rule.",
                 "parameters": [
                     "type": "object",
                     "properties": [
@@ -348,7 +482,7 @@ final class GeminiService {
             [
                 "type": "function",
                 "name": "pause_track",
-                "description": "Pauses an active track to free up one of the 2 active track slots.",
+                "description": "Pauses an active track to free up an active track slot.",
                 "parameters": [
                     "type": "object",
                     "properties": [
@@ -366,8 +500,23 @@ final class GeminiService {
             [
                 "type": "function",
                 "name": "get_survival_task",
-                "description": "Switches today to survival mode and returns only the single most urgent task.",
+                "description": "Switches today to survival mode and returns only the single most urgent task from active tracks.",
                 "parameters": ["type": "object", "properties": [:]]
+            ],
+            [
+                "type": "function",
+                "name": "set_daily_mode",
+                "description": "Switches today's mode between 'normal' and 'survival' (e.g. when recovering from survival mode back to normal).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "mode": [
+                            "type": "string",
+                            "description": "Either 'normal' or 'survival'"
+                        ]
+                    ],
+                    "required": ["mode"]
+                ]
             ],
             [
                 "type": "function",
@@ -395,6 +544,40 @@ final class GeminiService {
                         "title": ["type": "string", "description": "Title of the task to mark complete"]
                     ],
                     "required": ["title"]
+                ]
+            ],
+            [
+                "type": "function",
+                "name": "add_routine",
+                "description": "Adds a recurring weekly routine (like classes, work, gym) which automatically subtracts from free time slots.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string", "description": "Name of the routine (e.g. Morning Lecture, Gym)"],
+                        "start_time": ["type": "string", "description": "Start time in 24-hour HH:mm format (e.g. 09:00)"],
+                        "end_time": ["type": "string", "description": "End time in 24-hour HH:mm format (e.g. 12:00)"],
+                        "days_of_week": [
+                            "type": "array",
+                            "items": ["type": "integer"],
+                            "description": "Days of the week as integers: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat. E.g. [2,3,4,5,6] for Mon-Fri."
+                        ],
+                        "is_movable": ["type": "boolean", "description": "True if this routine can be moved in emergencies"]
+                    ],
+                    "required": ["name", "start_time", "end_time", "days_of_week"]
+                ]
+            ],
+            [
+                "type": "function",
+                "name": "schedule_block",
+                "description": "Schedules a time block for today (optionally linked to an existing TodoTask) and subtracts it from today's free slots.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "start_time": ["type": "string", "description": "Start time in 24-hour HH:mm format (e.g. 14:00)"],
+                        "end_time": ["type": "string", "description": "End time in 24-hour HH:mm format (e.g. 15:00)"],
+                        "task_title": ["type": "string", "description": "Optional title of an existing pending task to assign to this block"]
+                    ],
+                    "required": ["start_time", "end_time"]
                 ]
             ]
         ]
