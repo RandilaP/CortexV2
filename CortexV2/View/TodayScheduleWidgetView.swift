@@ -7,9 +7,12 @@
 
 import SwiftUI
 
-/// A Liquid Glass widget card that displays:
-/// 1. The **Current Active Now** banner (currently active timetable block or top priority task, with live progress)
+/// A widget card that displays:
+/// 1. The **Current Active Now** banner (currently active timetable block or Free Time window)
 /// 2. A toggle between **Today's Timetable** (in chronological order) and **Ordered To-Do List** (in priority order).
+///
+/// **GPU Optimization**: Uses a single lightweight container while inner list rows use translucent
+/// vector fills (`Color.white.opacity(...)`) instead of creating dozens of separate GPU backdrop-blur layers.
 struct TodayScheduleWidgetView: View {
     var viewModel: CortexViewModel
     var isCompact: Bool = false
@@ -54,7 +57,14 @@ struct TodayScheduleWidgetView: View {
             }
         }
         .padding(16)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.black.opacity(0.32))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
     }
     
     // MARK: - 1. Active Now Hero Banner
@@ -113,7 +123,7 @@ struct TodayScheduleWidgetView: View {
                                 .font(.caption.bold())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
-                                .glassEffect(.regular.tint(.blue), in: .capsule)
+                                .background(Capsule().fill(Color.blue.opacity(0.35)))
                             
                             Text("\(topTask.estimatedMinutes)m est.")
                                 .font(.caption)
@@ -163,7 +173,14 @@ struct TodayScheduleWidgetView: View {
             }
         }
         .padding(14)
-        .glassEffect(.regular.tint(accentTint.opacity(0.35)), in: .rect(cornerRadius: 16))
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(accentTint.opacity(0.18))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(accentTint.opacity(0.38), lineWidth: 1)
+        )
     }
     
     // MARK: - 2. Chronological Timetable View
@@ -180,7 +197,7 @@ struct TodayScheduleWidgetView: View {
                     Text("No routines or blocks scheduled for today yet.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Text("Ask Cortex in the MenuBar or Chat to schedule your tasks!")
+                    Text("Use 'Schedule Block' above or ask Cortex in Chat to schedule your tasks!")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -199,7 +216,10 @@ struct TodayScheduleWidgetView: View {
                                 .foregroundStyle(isNow ? .white : (isPast ? .secondary : .primary))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .glassEffect(isNow ? .regular.tint(.blue) : .clear, in: .capsule)
+                                .background(
+                                    Capsule()
+                                        .fill(isNow ? Color.blue.opacity(0.55) : Color.white.opacity(0.08))
+                                )
                             
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -213,7 +233,7 @@ struct TodayScheduleWidgetView: View {
                                             .font(.system(size: 9, weight: .heavy))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .glassEffect(.regular.tint(.green), in: .capsule)
+                                            .background(Capsule().fill(Color.green.opacity(0.55)))
                                     }
                                 }
                                 Text(entry.subtitle)
@@ -239,9 +259,9 @@ struct TodayScheduleWidgetView: View {
                             }
                         }
                         .padding(10)
-                        .glassEffect(
-                            isNow ? .regular.tint(.blue.opacity(0.25)) : .clear,
-                            in: .rect(cornerRadius: 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(isNow ? Color.blue.opacity(0.22) : Color.white.opacity(0.05))
                         )
                     }
                 }
@@ -278,9 +298,9 @@ struct TodayScheduleWidgetView: View {
                                 .font(.caption.monospacedDigit().bold())
                                 .foregroundStyle(isCurrentActive ? .white : .secondary)
                                 .frame(width: 28, height: 22)
-                                .glassEffect(
-                                    isCurrentActive ? .regular.tint(.blue) : .clear,
-                                    in: .rect(cornerRadius: 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isCurrentActive ? Color.blue.opacity(0.55) : Color.white.opacity(0.08))
                                 )
                             
                             Button {
@@ -303,7 +323,7 @@ struct TodayScheduleWidgetView: View {
                                             .font(.system(size: 9, weight: .heavy))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .glassEffect(.regular.tint(.blue), in: .capsule)
+                                            .background(Capsule().fill(Color.blue.opacity(0.55)))
                                     }
                                 }
                                 
@@ -332,11 +352,21 @@ struct TodayScheduleWidgetView: View {
                             Text("\(task.estimatedMinutes)m")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                            
+                            Button {
+                                viewModel.deleteTask(task)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Delete task")
                         }
                         .padding(10)
-                        .glassEffect(
-                            isCurrentActive ? .regular.tint(.blue.opacity(0.25)) : .clear,
-                            in: .rect(cornerRadius: 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(isCurrentActive ? Color.blue.opacity(0.22) : Color.white.opacity(0.05))
                         )
                     }
                 }

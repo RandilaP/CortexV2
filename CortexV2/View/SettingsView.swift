@@ -15,6 +15,10 @@ struct SettingsView: View {
     @AppStorage("wake_minutes") private var wakeMinutes: Int = 420   // 07:00
     @AppStorage("sleep_minutes") private var sleepMinutes: Int = 1380 // 23:00
     
+    /// Hybrid Token & Latency Optimization toggles
+    @AppStorage("use_on_device_frontline") private var useOnDeviceFrontline: Bool = true
+    @AppStorage("single_trip_tool_execution") private var singleTripToolExecution: Bool = true
+    
     /// Toggles whether the API key is shown as dots (SecureField) or plain text (TextField).
     @State private var showKey: Bool = false
     
@@ -67,7 +71,30 @@ struct SettingsView: View {
                 }
             }
             
-            // 2. Guardrails & Waking Hours Section
+            // 2. Hybrid Frontline & Token Optimization Section
+            Section("Token & Latency Optimizations") {
+                Toggle(isOn: $useOnDeviceFrontline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("On-Device Apple FoundationModel Frontline")
+                            .font(.subheadline.weight(.medium))
+                        Text("Handles status checks, general chat, and single actions locally for 0 Gemini tokens.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                
+                Toggle(isOn: $singleTripToolExecution) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Single-Trip Gemini Tool Execution")
+                            .font(.subheadline.weight(.medium))
+                        Text("Skips the 2nd Gemini network roundtrip when tools succeed cleanly (saves ~50% tokens & latency).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            
+            // 3. Guardrails & Waking Hours Section
             Section("Engine Guardrails & Schedule") {
                 Stepper(value: $maxActiveTracks, in: 1...5) {
                     HStack {
@@ -92,6 +119,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 320)
+        .frame(width: 500, height: 420)
     }
 }

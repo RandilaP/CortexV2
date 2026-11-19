@@ -72,19 +72,18 @@ struct MenuBarChatView: View {
                                             .textSelection(.enabled)
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 8)
-                                            .glassEffect(
-                                                message.isUser
-                                                    ? .regular.tint(.blue.opacity(0.5))
-                                                    : .clear,
-                                                in: .rect(cornerRadius: 14)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                    .fill(message.isUser ? Color.blue.opacity(0.55) : Color.white.opacity(0.10))
                                             )
                                         if !message.isUser { Spacer() }
                                     }
                                     
-                                    if let tel = message.telemetry, tel.totalTokens > 0 {
-                                        Text("\(tel.totalTokens) tok • \(tel.latencyMs)ms")
+                                    if let tel = message.telemetry {
+                                        let isZeroTokenLocal = (tel.totalTokens == 0)
+                                        Text("\(tel.modelUsed) • \(tel.totalTokens) Gemini tok • \(tel.latencyMs)ms")
                                             .font(.system(size: 9).monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.55))
+                                            .foregroundStyle(isZeroTokenLocal ? .green.opacity(0.85) : .white.opacity(0.55))
                                             .padding(.horizontal, 4)
                                     }
                                 }
@@ -118,7 +117,7 @@ struct MenuBarChatView: View {
                         HStack {
                             Image(systemName: "key.fill")
                                 .foregroundStyle(.orange)
-                            Text("No API key set")
+                            Text("No Gemini key (Local Frontline active)")
                                 .font(.caption)
                                 .foregroundStyle(.white)
                             Spacer()

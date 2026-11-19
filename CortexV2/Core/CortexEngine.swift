@@ -30,12 +30,11 @@ final class CortexEngine {
         self.db = db
     }
     
-    // MARK: - 1. Configurable Max Active Tracks Guardrail
+    // MARK: - 1. Tracks & Waking Hours Configuration
     
-    /// Reads the user's configured max active tracks limit from Settings (defaults to 2).
+    /// Legacy compatibility property (track guardrail removed in favor of Smart Timeline Auto-Fitting).
     var maxActiveTracksLimit: Int {
-        let saved = UserDefaults.standard.integer(forKey: "max_active_tracks")
-        return saved > 0 ? saved : 2
+        99
     }
     
     /// Reads the user's configured wake time in minutes from midnight (defaults to 420 = 07:00).
@@ -51,30 +50,24 @@ final class CortexEngine {
     }
     
     /// Activates an existing track by name, or creates a new one if it doesn't exist yet.
-    /// Enforces the user's `maxActiveTracksLimit` guardrail.
-    func activateTrack(name: String, priority: Int = 1) throws {
+    /// No longer blocks the user with a max-active-tracks error — tracks can always be created or activated freely.
+    @discardableResult
+    func activateTrack(name: String, priority: Int = 1) throws -> Track {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? "General" : trimmed
         let allTracks = try db.getAllTracks()
-        let activeTracks = allTracks.filter { $0.status == .active }
-        let limit = maxActiveTracksLimit
         
-        // Check if a track with this name already exists (case-insensitive)
-        let existingTrack = allTracks.first {
-            $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-        }
-        
-        // If we already hit the active track limit, and the track we want isn't already one of them, block it!
-        let isAlreadyActive = existingTrack?.status == .active
-        if activeTracks.count >= limit && !isAlreadyActive {
-            throw CortexError.maxActiveTracksReached(limit: limit, current: activeTracks)
-        }
-        
-        if var trackToUpdate = existingTrack {
+        if var trackToUpdate = allTracks.first(where: {
+            $0.name.localizedCaseInsensitiveCompare(finalName) == .orderedSame
+        }) {
             trackToUpdate.status = .active
             trackToUpdate.priority = priority
             try db.saveTrack(trackToUpdate)
+            return trackToUpdate
         } else {
-            let newTrack = Track(name: name, status: .active, priority: priority)
+            let newTrack = Track(name: finalName, status: .active, priority: priority)
             try db.saveTrack(newTrack)
+            return newTrack
         }
     }
     
@@ -83,11 +76,12 @@ final class CortexEngine {
         try activateTrack(name: track.name, priority: track.priority)
     }
     
-    /// Pauses or vaults an existing track by name so another track can be activated.
+    /// Pauses or vaults an existing track by name.
     func setTrackStatus(name: String, status: TrackStatus) throws -> Track {
         let allTracks = try db.getAllTracks()
         guard var track = allTracks.first(where: {
-            $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+            $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame ||
+            $0.name.localizedCaseInsensitiveContains(name)
         }) else {
             throw CortexError.trackNotFound(available: allTracks.map { $0.name })
         }
@@ -97,7 +91,7 @@ final class CortexEngine {
         return track
     }
     
-    // MARK: - 2. Deterministic Free Time Math
+    // MARK: - 2. Deterministic Free Time & Timeline Math
     
     func getFreeSlots(
         for date: Date,
@@ -119,15 +113,15 @@ final class CortexEngine {
         busy += blocks.map { ($0.startMinutes, $0.endMinutes) }
         busy.sort { $0.start < $1.start }
         
-        // Start from wake time, OR from the current time of day if calculating remaining slots for today
         var cursor = wake
         if respectCurrentTime && calendar.isDateInToday(date) {
             let nowComponents = calendar.dateComponents([.hour, .minute], from: Date())
             let currentMinutes = (nowComponents.hour ?? 0) * 60 + (nowComponents.minute ?? 0)
-            cursor = max(wake, currentMinutes)
+            // Round up to next 5-minute mark for clean auto-scheduled blocks
+            let roundedNow = ((currentMinutes + 4) / 5) * 5
+            cursor = max(wake, roundedNow)
         }
         
-        // If it is already past sleep time today, there are no free slots left
         guard cursor < sleep else {
             return []
         }
@@ -135,11 +129,9 @@ final class CortexEngine {
         var freeSlots: [FreeSlot] = []
         
         for interval in busy {
-            // Skip any busy interval that already ended before our cursor
             if interval.end <= cursor {
                 continue
             }
-            // Stop if this busy interval starts at or after sleep time
             if interval.start >= sleep {
                 break
             }
@@ -159,14 +151,97 @@ final class CortexEngine {
         return freeSlots
     }
     
+    /// Automatically finds the first open free window today that fits `task.estimatedMinutes`
+    /// (or splits/places a session of up to `maxSessionMinutes`) and schedules a `ScheduleBlock` on today's timeline.
+    @discardableResult
+    func autoFitTaskOnTodayTimeline(_ task: TodoTask, date: Date = Date()) throws -> ScheduleBlock? {
+        let slots = try getFreeSlots(for: date, respectCurrentTime: true)
+        guard !slots.isEmpty else { return nil }
+        
+        let needed = max(15, min(task.estimatedMinutes, 180))
+        // 1. Prefer a slot that fits the entire task duration
+        if let exactSlot = slots.first(where: { $0.durationMinutes >= needed }) {
+            let start = exactSlot.startMinutes
+            let end = start + needed
+            let block = ScheduleBlock(
+                date: Calendar.current.startOfDay(for: date),
+                startMinutes: start,
+                endMinutes: end,
+                routineId: nil,
+                taskId: task.id,
+                status: .scheduled
+            )
+            try db.saveBlock(block)
+            return block
+        }
+        
+        // 2. Otherwise fit into the largest available slot (>= 20 mins)
+        if let bestSlot = slots.max(by: { $0.durationMinutes < $1.durationMinutes }),
+           bestSlot.durationMinutes >= 20 {
+            let block = ScheduleBlock(
+                date: Calendar.current.startOfDay(for: date),
+                startMinutes: bestSlot.startMinutes,
+                endMinutes: bestSlot.endMinutes,
+                routineId: nil,
+                taskId: task.id,
+                status: .scheduled
+            )
+            try db.saveBlock(block)
+            return block
+        }
+        
+        return nil
+    }
+    
+    /// Auto-packs top unscheduled pending tasks into today's remaining free slots in priority order,
+    /// leaving a 10-minute breathing buffer between consecutive scheduled blocks.
+    func autoPlanTodayTimeline(for date: Date = Date(), maxBlocksToSchedule: Int = 4) throws -> [(task: TodoTask, block: ScheduleBlock)] {
+        let allTracks = try db.getAllTracks()
+        let activeTrackIds = Set(allTracks.filter { $0.status == .active }.map { $0.id })
+        let priorityByTrack = Dictionary(uniqueKeysWithValues: allTracks.map { ($0.id, $0.priority) })
+        
+        let existingTaskIdsToday = Set(
+            try db.getBlocks(forDate: date)
+                .filter { $0.status == .scheduled }
+                .compactMap { $0.taskId }
+        )
+        
+        let unscheduledPending = try db.getAllTasks()
+            .filter { $0.status != .done && !existingTaskIdsToday.contains($0.id) }
+            .sorted { a, b in
+                let aAct = activeTrackIds.contains(a.trackId)
+                let bAct = activeTrackIds.contains(b.trackId)
+                if aAct != bAct { return aAct }
+                if a.isHardDeadline != b.isHardDeadline { return a.isHardDeadline }
+                switch (a.deadline, b.deadline) {
+                case let (d1?, d2?) where d1 != d2: return d1 < d2
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+                let pA = priorityByTrack[a.trackId] ?? 99
+                let pB = priorityByTrack[b.trackId] ?? 99
+                if pA != pB { return pA < pB }
+                return a.estimatedMinutes < b.estimatedMinutes
+            }
+        
+        var scheduledResults: [(task: TodoTask, block: ScheduleBlock)] = []
+        
+        for task in unscheduledPending.prefix(maxBlocksToSchedule) {
+            if let block = try autoFitTaskOnTodayTimeline(task, date: date) {
+                scheduledResults.append((task, block))
+            }
+        }
+        
+        return scheduledResults
+    }
+    
     // MARK: - 3. Survival Mode & Daily Mode
     
-    /// Switches the day's mode between `.normal` and `.survival`.
     func setDailyMode(_ mode: DailyMode, for date: Date = Date()) throws {
         try db.setDailyMode(mode, forDate: date)
     }
     
-    /// Picks the single highest-priority pending task from active tracks (without changing the mode in SQLite).
     func pickTopSurvivalTask() throws -> TodoTask? {
         let allTracks = try db.getAllTracks()
         let activeTrackById = Dictionary(
@@ -176,17 +251,13 @@ final class CortexEngine {
         )
         
         let allPending = try db.getAllTasks().filter { $0.status != .done }
-        
-        // Prefer tasks belonging to ACTIVE tracks; only fall back to all pending if no active track has tasks
         let activePending = allPending.filter { activeTrackById[$0.trackId] != nil }
         let candidates = activePending.isEmpty ? allPending : activePending
         
         return candidates.sorted { a, b in
-            // 1. Hard deadlines always come first
             if a.isHardDeadline != b.isHardDeadline {
                 return a.isHardDeadline
             }
-            // 2. Earlier deadline comes next
             switch (a.deadline, b.deadline) {
             case let (d1?, d2?) where d1 != d2:
                 return d1 < d2
@@ -197,46 +268,60 @@ final class CortexEngine {
             default:
                 break
             }
-            // 3. Higher track priority (1 is highest, 5 is lowest)
             let priorityA = activeTrackById[a.trackId]?.priority ?? 99
             let priorityB = activeTrackById[b.trackId]?.priority ?? 99
             if priorityA != priorityB {
                 return priorityA < priorityB
             }
-            // 4. Tie-breaker: shorter task first for quick momentum
             return a.estimatedMinutes < b.estimatedMinutes
         }.first
     }
     
-    /// Switches today to `.survival` mode and returns the single most urgent task.
     func getSurvivalTask(for date: Date = Date()) throws -> TodoTask? {
         try db.setDailyMode(.survival, forDate: date)
         return try pickTopSurvivalTask()
     }
     
-    // MARK: - 4. Task Management
+    // MARK: - 4. Task Management (Auto-Creates Track if Missing!)
     
+    /// Creates a new `TodoTask` under `trackName`.
+    /// If `trackName` doesn't exist yet, it automatically creates and activates the track so the user is never blocked!
     func addTask(
         title: String,
         trackName: String,
         estimatedMinutes: Int,
         deadline: Date? = nil,
-        isHardDeadline: Bool = false
+        isHardDeadline: Bool = false,
+        autoScheduleToday: Bool = false
     ) throws -> TodoTask {
+        let trimmedTrack = trackName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetTrackName = trimmedTrack.isEmpty ? "General" : trimmedTrack
+        
         let tracks = try db.getAllTracks()
-        guard let track = tracks.first(where: { $0.name.localizedCaseInsensitiveCompare(trackName) == .orderedSame }) else {
-            throw CortexError.trackNotFound(available: tracks.map { $0.name })
+        let track: Track
+        if let existing = tracks.first(where: {
+            $0.name.localizedCaseInsensitiveCompare(targetTrackName) == .orderedSame
+        }) {
+            track = existing
+        } else {
+            // Auto-create the track instead of throwing an error!
+            track = try activateTrack(name: targetTrackName, priority: 2)
         }
         
         let task = TodoTask(
             trackId: track.id,
             title: title,
             deadline: deadline,
-            estimatedMinutes: estimatedMinutes,
+            estimatedMinutes: max(5, estimatedMinutes),
             status: .todo,
             isHardDeadline: isHardDeadline
         )
         try db.saveTask(task)
+        
+        if autoScheduleToday {
+            _ = try? autoFitTaskOnTodayTimeline(task, date: Date())
+        }
+        
         return task
     }
     
@@ -260,9 +345,8 @@ final class CortexEngine {
         return match
     }
     
-    // MARK: - 5. Routines & Schedule Blocks (Time Math Inputs)
+    // MARK: - 5. Routines & Smart Schedule Blocks (Auto-Shifts Conflicting Windows)
     
-    /// Converts a 24-hour time string like `"09:30"` into minutes from midnight (`570`).
     func parseTimeToMinutes(_ timeString: String) throws -> Int {
         let trimmed = timeString.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = trimmed.split(separator: ":")
@@ -276,13 +360,10 @@ final class CortexEngine {
         return (hours * 60) + minutes
     }
     
-    /// Converts minutes from midnight (`570`) back into `"09:30"`.
     func formatMinutes(_ totalMinutes: Int) -> String {
         String(format: "%02d:%02d", totalMinutes / 60, totalMinutes % 60)
     }
     
-    /// Adds or updates a recurring weekly Routine (e.g., "Lectures" Mon/Wed/Fri 09:00-12:00).
-    /// `daysOfWeek` uses Calendar's 1 = Sunday ... 7 = Saturday convention.
     func addRoutine(
         name: String,
         daysOfWeek: [Int],
@@ -312,20 +393,13 @@ final class CortexEngine {
     }
     
     /// Schedules a specific time block on a date (defaults to today) and optionally links it to a pending task.
-    /// Saving a `ScheduleBlock` automatically subtracts that window from `getFreeSlots(for:)`.
+    /// If the requested window overlaps an existing routine or block, it automatically shifts to the nearest open slot if `startTime == "auto"`.
     func scheduleBlock(
         startTime: String,
         endTime: String,
         taskTitle: String? = nil,
         date: Date = Date()
     ) throws -> (block: ScheduleBlock, linkedTaskTitle: String?) {
-        let startMinutes = try parseTimeToMinutes(startTime)
-        let endMinutes = try parseTimeToMinutes(endTime)
-        
-        guard endMinutes > startMinutes else {
-            throw CortexError.invalidTimeRange(start: startTime, end: endTime)
-        }
-        
         var matchedTask: TodoTask? = nil
         if let titleQuery = taskTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
            !titleQuery.isEmpty {
@@ -334,6 +408,20 @@ final class CortexEngine {
                 $0.title.localizedCaseInsensitiveCompare(titleQuery) == .orderedSame ||
                 $0.title.localizedCaseInsensitiveContains(titleQuery)
             }
+        }
+        
+        // Support "auto" start_time so AI or user can say "fit this into my timeline today"
+        if startTime.lowercased() == "auto", let task = matchedTask {
+            if let autoBlock = try autoFitTaskOnTodayTimeline(task, date: date) {
+                return (autoBlock, task.title)
+            }
+        }
+        
+        let startMinutes = try parseTimeToMinutes(startTime)
+        let endMinutes = try parseTimeToMinutes(endTime)
+        
+        guard endMinutes > startMinutes else {
+            throw CortexError.invalidTimeRange(start: startTime, end: endTime)
         }
         
         let normalizedDate = Calendar.current.startOfDay(for: date)
@@ -349,10 +437,8 @@ final class CortexEngine {
         return (block, matchedTask?.title)
     }
     
-    // MARK: - 6. Dashboard Snapshot (For Gemini's Context)
+    // MARK: - 6. Dashboard Snapshot
     
-    /// Builds a plain-text summary of the user's current tracks, pending tasks, mode, and free slots
-    /// so Gemini can see what is currently in SQLite before or during a conversation.
     func getDashboardSnapshot(for date: Date = Date()) throws -> String {
         let mode = try db.getDailyState(forDate: date)?.mode ?? .normal
         let allTracks = try db.getAllTracks()
@@ -365,29 +451,24 @@ final class CortexEngine {
         let todaysBlocks = try db.getBlocks(forDate: date)
         let freeSlots = try getFreeSlots(for: date)
         
-        // Map UUIDs to human-readable names
         let trackNamesById = Dictionary(uniqueKeysWithValues: allTracks.map { ($0.id, $0.name) })
         let taskTitlesById = Dictionary(uniqueKeysWithValues: allTasks.map { ($0.id, $0.title) })
         
         var lines: [String] = []
-        let limit = maxActiveTracksLimit
         lines.append("Daily Mode: \(mode.rawValue.uppercased())")
         
-        // Active Tracks
         if activeTracks.isEmpty {
-            lines.append("Active Tracks (0/\(limit)): None")
+            lines.append("Active Tracks: None")
         } else {
             let formatted = activeTracks.map { "\($0.name) (P\($0.priority))" }.joined(separator: ", ")
-            lines.append("Active Tracks (\(activeTracks.count)/\(limit)): \(formatted)")
+            lines.append("Active Tracks: \(formatted)")
         }
         
-        // Paused Tracks
         if !pausedTracks.isEmpty {
             let formatted = pausedTracks.map { "\($0.name) [\($0.status.rawValue)]" }.joined(separator: ", ")
-            lines.append("Paused/Vaulted Tracks: \(formatted)")
+            lines.append("Paused Tracks: \(formatted)")
         }
         
-        // Pending Tasks
         if pendingTasks.isEmpty {
             lines.append("Pending Tasks: None")
         } else {
@@ -396,7 +477,7 @@ final class CortexEngine {
             
             lines.append("Pending Tasks (\(pendingTasks.count)):")
             for task in pendingTasks {
-                let trackName = trackNamesById[task.trackId] ?? "Unknown Track"
+                let trackName = trackNamesById[task.trackId] ?? "General"
                 var details = "[\(trackName)] \(task.title) (\(task.estimatedMinutes)m)"
                 if let deadline = task.deadline {
                     details += ", due \(dateFormatter.string(from: deadline))"
@@ -408,7 +489,6 @@ final class CortexEngine {
             }
         }
         
-        // Today's Routines
         if todaysRoutines.isEmpty {
             lines.append("Today's Routines: None")
         } else {
@@ -418,7 +498,6 @@ final class CortexEngine {
             lines.append("Today's Routines: \(formatted)")
         }
         
-        // Today's Scheduled Blocks
         if todaysBlocks.isEmpty {
             lines.append("Today's Scheduled Blocks: None")
         } else {
@@ -429,7 +508,6 @@ final class CortexEngine {
             lines.append("Today's Scheduled Blocks: \(formatted)")
         }
         
-        // Free Slots Today
         let totalFreeMinutes = freeSlots.reduce(0) { $0 + $1.durationMinutes }
         let slotList = freeSlots.map {
             "\(formatMinutes($0.startMinutes))-\(formatMinutes($0.endMinutes)) (\($0.durationMinutes)m)"

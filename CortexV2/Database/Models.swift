@@ -75,7 +75,9 @@ struct Draft: FetchableRecord, PersistableRecord, Codable, Identifiable {
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 }
-/// Records every Gemini API interaction, tool call, latency, and token usage (`input`, `output`, `thought`, `total`)
+
+/// Records every AI interaction (Swift Reflex, On-Device Apple Foundation Model, or Gemini API),
+/// tool call, latency, and token usage (`input`, `output`, `thought`, `total`)
 /// so you can audit system behavior and token consumption in real time.
 struct AIInteractionLog: FetchableRecord, PersistableRecord, Codable, Identifiable {
     var id: UUID = UUID()
@@ -93,4 +95,18 @@ struct AIInteractionLog: FetchableRecord, PersistableRecord, Codable, Identifiab
     var createdAt: Date = Date()
 }
 
-
+/// A shared semantic memory chunk stored in SQLite (`memoryChunk` table).
+/// Both Apple's on-device Foundation Model and Google's Gemini API read from and write to this table
+/// so they share the exact same long-term memory without needing expensive multi-turn chat history payloads.
+struct MemoryChunk: FetchableRecord, PersistableRecord, Codable, Identifiable {
+    var id: UUID = UUID()
+    /// E.g., "fact", "turn_summary", "preference", "action"
+    var category: String
+    /// Compact distilled text (e.g., "User prefers studying Law Exam in morning slots.")
+    var content: String
+    /// Space-separated lowercase keywords for fast SQLite indexing
+    var keywords: String
+    /// JSON-encoded `[Double]` vector from Apple's on-device `NLEmbedding` for semantic cosine similarity
+    var embeddingJSON: String?
+    var createdAt: Date = Date()
+}
