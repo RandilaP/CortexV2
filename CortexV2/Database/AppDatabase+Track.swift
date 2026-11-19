@@ -41,9 +41,5 @@ extension AppDatabase {
         }
     }
     
-    func updateTrackStatus(forId id: UUID, status: Track..Status) throws {
-        try dbPool.write { db in
-            try Track.updateAll(db, id: id, status: status)
-        }
-    }
+    
 }

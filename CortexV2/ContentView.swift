@@ -14,15 +14,28 @@ struct ChatMessage: Identifiable {
     let text: String
 }
 
+/// Lets the user switch the right-hand pane between the AI Chat and the SQLite Database Inspector.
+enum DetailTab: String, CaseIterable, Identifiable {
+    case chat = "Chat"
+    case database = "Database"
+    
+    var id: String { rawValue }
+}
+
 struct ContentView: View {
     // MARK: - Services
     
-    // Replace with your Google AI Studio key
-    private let gemini = GeminiService(apiKey: "REDACTED")
+    /// Automatically stays in sync with the API key saved in SettingsView (`Cmd + ,`)
+    @AppStorage("gemini_api_key") private var apiKey: String = ""
+    
+    private let gemini = GeminiService()
     private let engine = CortexEngine()
     private let db = AppDatabase.shared
 
     // MARK: - Screen State (@State automatically redraws the UI when changed)
+    
+    /// Controls whether the right pane shows the Chat or the Database Inspector
+    @State private var selectedTab: DetailTab = .chat
     
     // Left Sidebar State
     @State private var activeTracks: [Track] = []
@@ -56,15 +69,36 @@ struct ContentView: View {
             )
             .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
         } detail: {
-            ChatPaneView(
-                messages: messages,
-                inputText: $inputText,
-                isSending: isSending,
-                onSend: sendMessage,
-                onResetChat: resetChat
-            )
+            Group {
+                switch selectedTab {
+                case .chat:
+                    ChatPaneView(
+                        messages: messages,
+                        inputText: $inputText,
+                        isSending: isSending,
+                        hasApiKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        onSend: sendMessage,
+                        onResetChat: resetChat
+                    )
+                case .database:
+                    DatabaseInspectorView()
+                        .navigationTitle("SQLite Database Inspector")
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("View", selection: $selectedTab) {
+                        Label("Chat", systemImage: "bubble.left.and.bubble.right")
+                            .tag(DetailTab.chat)
+                        Label("Database", systemImage: "cylinder.split.1x2")
+                            .tag(DetailTab.database)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 220)
+                }
+            }
         }
-        .frame(minWidth: 720, minHeight: 500)
+        .frame(minWidth: 780, minHeight: 500)
         .onAppear {
             refreshDashboard()
         }
@@ -309,11 +343,31 @@ struct ChatPaneView: View {
     /// `@Binding` means this view can read AND edit `inputText` owned by `ContentView`
     @Binding var inputText: String
     let isSending: Bool
+    let hasApiKey: Bool
     let onSend: () -> Void
     let onResetChat: () -> Void
     
     var body: some View {
         VStack(spacing: 0) {
+            // Warning banner if no API key is set in Settings
+            if !hasApiKey {
+                HStack {
+                    Image(systemName: "key.fill")
+                        .foregroundStyle(.orange)
+                    Text("No Gemini API key configured.")
+                        .font(.callout)
+                    Spacer()
+                    SettingsLink {
+                        Text("Open Settings (⌘,)")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.15))
+                Divider()
+            }
+            
             // Message History
             ScrollViewReader { proxy in
                 ScrollView {

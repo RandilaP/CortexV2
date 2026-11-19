@@ -51,4 +51,12 @@ extension AppDatabase {
             try state.delete(db)
         }
     }
+    
+    func getAllDailyStates() throws -> [DailyState] {
+        try dbPool.read { db in
+            try DailyState
+                .order(Column("date").desc)
+                .fetchAll(db)
+        }
+    }
 }

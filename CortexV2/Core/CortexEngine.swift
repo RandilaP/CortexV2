@@ -168,4 +168,64 @@ final class CortexEngine {
         try db.saveTask(match)
         return match
     }
+    
+    // MARK: - 5. Dashboard Snapshot (For Gemini's Context)
+    
+    /// Builds a plain-text summary of the user's current tracks, pending tasks, mode, and free slots
+    /// so Gemini can see what is currently in SQLite before or during a conversation.
+    func getDashboardSnapshot(for date: Date = Date()) throws -> String {
+        let mode = try db.getDailyState(forDate: date)?.mode ?? .normal
+        let allTracks = try db.getAllTracks()
+        let activeTracks = allTracks.filter { $0.status == .active }
+        let pausedTracks = allTracks.filter { $0.status != .active }
+        let pendingTasks = try db.getAllTasks().filter { $0.status != .done }
+        let freeSlots = try getFreeSlots(for: date)
+        
+        // Map track UUIDs to track names so tasks show which track they belong to
+        let trackNamesById = Dictionary(uniqueKeysWithValues: allTracks.map { ($0.id, $0.name) })
+        
+        var lines: [String] = []
+        lines.append("Daily Mode: \(mode.rawValue.uppercased())")
+        
+        // Active Tracks
+        if activeTracks.isEmpty {
+            lines.append("Active Tracks (0/2): None")
+        } else {
+            let formatted = activeTracks.map { "\($0.name) (P\($0.priority))" }.joined(separator: ", ")
+            lines.append("Active Tracks (\(activeTracks.count)/2): \(formatted)")
+        }
+        
+        // Paused Tracks
+        if !pausedTracks.isEmpty {
+            let formatted = pausedTracks.map { "\($0.name) [\($0.status.rawValue)]" }.joined(separator: ", ")
+            lines.append("Paused/Vaulted Tracks: \(formatted)")
+        }
+        
+        // Pending Tasks
+        if pendingTasks.isEmpty {
+            lines.append("Pending Tasks: None")
+        } else {
+            let dateFormatter = DateFormatter()
+            dateFormatter.dateFormat = "yyyy-MM-dd"
+            
+            lines.append("Pending Tasks (\(pendingTasks.count)):")
+            for task in pendingTasks {
+                let trackName = trackNamesById[task.trackId] ?? "Unknown Track"
+                var details = "[\(trackName)] \(task.title) (\(task.estimatedMinutes)m)"
+                if let deadline = task.deadline {
+                    details += ", due \(dateFormatter.string(from: deadline))"
+                }
+                if task.isHardDeadline {
+                    details += " [HARD DEADLINE]"
+                }
+                lines.append("- \(details)")
+            }
+        }
+        
+        // Free Slots Today
+        let totalFreeMinutes = freeSlots.reduce(0) { $0 + $1.durationMinutes }
+        lines.append("Total Free Time Today: \(totalFreeMinutes) mins across \(freeSlots.count) slot(s)")
+        
+        return lines.joined(separator: "\n")
+    }
 }

@@ -67,4 +67,12 @@ extension AppDatabase {
                 .deleteAll(db)
         }
     }
+    
+    func getAllBlocks() throws -> [ScheduleBlock] {
+        try dbPool.read { db in
+            try ScheduleBlock
+                .order(Column("date").desc, Column("startMinutes").asc)
+                .fetchAll(db)
+        }
+    }
 }

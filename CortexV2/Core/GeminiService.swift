@@ -10,7 +10,6 @@ import Foundation
 /// Handles talking to Google's Gemini API and letting Gemini run local functions ("tools")
 /// inside `CortexEngine`.
 final class GeminiService {
-    private let apiKey: String
     private let engine: CortexEngine
     private let model = "gemini-3.5-flash-lite"
     private let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!
@@ -18,8 +17,18 @@ final class GeminiService {
     /// Stores the ID of the last response from Gemini so the AI remembers the conversation history.
     private var lastInteractionId: String?
     
-    init(apiKey: String, engine: CortexEngine = CortexEngine()) {
-        self.apiKey = apiKey
+    /// Reads the user's saved API key from macOS UserDefaults (configured in SettingsView),
+    /// or falls back to the GEMINI_API_KEY environment variable if set in Xcode's scheme.
+    private var apiKey: String {
+        let savedKey = UserDefaults.standard.string(forKey: "gemini_api_key")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !savedKey.isEmpty {
+            return savedKey
+        }
+        return ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? ""
+    }
+    
+    init(engine: CortexEngine = CortexEngine()) {
         self.engine = engine
     }
     
@@ -34,6 +43,10 @@ final class GeminiService {
     /// If Gemini decides it needs to call one or more tools (like adding a task or checking free slots),
     /// we run those tools locally and send the results back to Gemini until it gives a final text reply.
     func sendMessage(_ userPrompt: String) async throws -> String {
+        guard !apiKey.isEmpty else {
+            return "Missing Gemini API Key. Open Settings (Cmd + ,) and paste your Google AI Studio key."
+        }
+        
         // Step 1: Send the user's text to Gemini, linking to `lastInteractionId` for conversation memory
         var response = try await sendRequestToGemini(
             input: userPrompt,
@@ -175,16 +188,37 @@ final class GeminiService {
     
     // MARK: - 3. Networking (HTTP POST to Gemini)
     
+    /// Builds a dynamic system prompt that includes today's real date, weekday, local time,
+    /// and a live snapshot of the SQLite database so Gemini never has to guess.
+    private func buildSystemInstruction() -> String {
+        let now = Date()
+        
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateFormat = "EEEE, yyyy-MM-dd 'at' HH:mm"
+        let currentDateTimeString = dateFormatter.string(from: now)
+        
+        let snapshot = (try? engine.getDashboardSnapshot(for: now)) ?? "Database snapshot unavailable."
+        
+        return """
+        You are Cortex, a strict personal traffic controller. Keep replies short and direct.
+        Always enforce the engine's guardrails (maximum 2 active tracks).
+        
+        CURRENT DATE & LOCAL TIME:
+        \(currentDateTimeString)
+        (Use this exact date to calculate relative deadlines like "tomorrow" or "next Friday" in YYYY-MM-DD format.)
+        
+        LIVE DATABASE SNAPSHOT:
+        \(snapshot)
+        """
+    }
+    
     private func sendRequestToGemini(
         input: Any,
         previousInteractionId: String?
     ) async throws -> [String: Any] {
         var requestBody: [String: Any] = [
             "model": model,
-            "system_instruction": """
-            You are Cortex, a strict personal traffic controller. Keep replies short and direct. \
-            Always enforce the engine's guardrails (maximum 2 active tracks).
-            """,
+            "system_instruction": buildSystemInstruction(),
             "input": input,
             "tools": toolDeclarations
         ]
@@ -219,9 +253,12 @@ final class GeminiService {
     private func runLocalTool(name: String, args: [String: Any]) -> String {
         do {
             switch name {
+            case "get_dashboard_snapshot":
+                return try engine.getDashboardSnapshot(for: Date())
+                
             case "activate_track":
                 let trackName = args["name"] as? String ?? "Untitled"
-                let priority = args["priority"] as? Int ?? 1
+                let priority = intValue(from: args["priority"]) ?? 1
                 try engine.activateTrack(name: trackName, priority: priority)
                 return "Success: Activated track '\(trackName)'."
                 
@@ -244,7 +281,7 @@ final class GeminiService {
             case "add_task":
                 let title = args["title"] as? String ?? "Untitled Task"
                 let trackName = args["track_name"] as? String ?? ""
-                let minutes = args["estimated_minutes"] as? Int ?? 30
+                let minutes = intValue(from: args["estimated_minutes"]) ?? 30
                 let isHard = args["is_hard_deadline"] as? Bool ?? false
                 
                 var deadline: Date? = nil
@@ -289,6 +326,12 @@ final class GeminiService {
     /// Tells Gemini what functions exist in our app and what parameters they expect.
     private var toolDeclarations: [[String: Any]] {
         [
+            [
+                "type": "function",
+                "name": "get_dashboard_snapshot",
+                "description": "Returns a full summary of current mode, active/paused tracks, pending tasks, and total free time.",
+                "parameters": ["type": "object", "properties": [:]]
+            ],
             [
                 "type": "function",
                 "name": "activate_track",
@@ -355,6 +398,20 @@ final class GeminiService {
                 ]
             ]
         ]
+    }
+    
+    /// Safely converts a JSON value (Int, Double/NSNumber, or numeric String) into a Swift Int.
+    private func intValue(from raw: Any?) -> Int? {
+        if let intVal = raw as? Int {
+            return intVal
+        }
+        if let number = raw as? NSNumber {
+            return number.intValue
+        }
+        if let str = raw as? String {
+            return Int(str.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
     }
     
     private func formatSlot(_ slot: FreeSlot) -> String {
