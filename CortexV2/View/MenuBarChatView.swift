@@ -7,36 +7,21 @@
 
 import SwiftUI
 
-/// A clean, chat-only macOS MenuBar popover in Apple's Liquid Glass style.
-/// Features a compact "Active Now" status pill at the top and a full chat interface underneath.
+/// A compact chat popover styled with native macOS materials and controls.
 struct MenuBarChatView: View {
     @Bindable var viewModel: CortexViewModel
     @AppStorage("gemini_api_key") private var apiKey: String = ""
     
     var body: some View {
-        ZStack {
-            // Deep Cobalt/Sapphire Liquid Glass Backdrop
-            LinearGradient(
-                colors: [
-                    Color(red: 0.03, green: 0.14, blue: 0.48),
-                    Color(red: 0.02, green: 0.22, blue: 0.62),
-                    Color(red: 0.02, green: 0.10, blue: 0.34)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-            
-            VStack(spacing: 10) {
+        VStack(spacing: 10) {
                 // 1. Top Header + Little "Active Now" Status Pill
                 VStack(spacing: 8) {
                     HStack {
                         HStack(spacing: 6) {
-                            Image(systemName: "brain.head.profile")
-                                .foregroundStyle(.cyan)
-                            Text("Cortex Chat")
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .foregroundStyle(.tint)
+                            Text("Chat")
                                 .font(.headline)
-                                .foregroundStyle(.white)
                         }
                         
                         Spacer()
@@ -46,7 +31,7 @@ struct MenuBarChatView: View {
                         } label: {
                             Image(systemName: "arrow.counterclockwise")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.8))
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Reset Chat")
@@ -68,23 +53,15 @@ struct MenuBarChatView: View {
                                         if message.isUser { Spacer() }
                                         Text(message.text)
                                             .font(.callout)
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(.primary)
                                             .textSelection(.enabled)
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 8)
                                             .background(
                                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                    .fill(message.isUser ? Color.blue.opacity(0.55) : Color.white.opacity(0.10))
+                                                    .fill(message.isUser ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
                                             )
                                         if !message.isUser { Spacer() }
-                                    }
-                                    
-                                    if let tel = message.telemetry {
-                                        let isZeroTokenLocal = (tel.totalTokens == 0)
-                                        Text("\(tel.modelUsed) • \(tel.totalTokens) Gemini tok • \(tel.latencyMs)ms")
-                                            .font(.system(size: 9).monospacedDigit())
-                                            .foregroundStyle(isZeroTokenLocal ? .green.opacity(0.85) : .white.opacity(0.55))
-                                            .padding(.horizontal, 4)
                                     }
                                 }
                                 .id(message.id)
@@ -94,9 +71,9 @@ struct MenuBarChatView: View {
                                 HStack(spacing: 6) {
                                     ProgressView()
                                         .controlSize(.small)
-                                    Text("Cortex is thinking...")
+                                    Text("Sending…")
                                         .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.75))
+                                        .foregroundStyle(.secondary)
                                 }
                                 .padding(.horizontal, 6)
                             }
@@ -116,16 +93,16 @@ struct MenuBarChatView: View {
                     if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         HStack {
                             Image(systemName: "key.fill")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(.secondary)
                             Text("No Gemini key (Local Frontline active)")
                                 .font(.caption)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.secondary)
                             Spacer()
                             SettingsLink {
                                 Text("Settings (⌘,)")
                                     .font(.caption.bold())
                             }
-                            .buttonStyle(.glass)
+                            .buttonStyle(.plain)
                             .controlSize(.mini)
                         }
                         .padding(.horizontal, 4)
@@ -133,9 +110,8 @@ struct MenuBarChatView: View {
                     
                     HStack(spacing: 8) {
                         TextField("Message Cortex...", text: $viewModel.inputText)
-                            .textFieldStyle(.plain)
+                            .textFieldStyle(.roundedBorder)
                             .font(.subheadline)
-                            .foregroundStyle(.white)
                             .onSubmit {
                                 viewModel.sendMessage()
                             }
@@ -146,20 +122,18 @@ struct MenuBarChatView: View {
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title3)
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.tint)
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.inputText.trimmingCharacters(in: .whitespaces).isEmpty || viewModel.isSending)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .glassEffect(.clear, in: .capsule)
+                    .glassEffect(.regular, in: .capsule)
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
-            }
         }
-        .preferredColorScheme(.dark)
         .frame(width: 360, height: 460)
         .onAppear {
             viewModel.refreshDashboard()
@@ -170,7 +144,7 @@ struct MenuBarChatView: View {
     
     private var activeStatusPill: some View {
         let isScheduledActive = (viewModel.currentActiveTimetableEntry != nil)
-        let dotColor: Color = isScheduledActive ? .green : (viewModel.dailyMode == .survival ? .red : .cyan)
+        let dotColor: Color = isScheduledActive ? .green : (viewModel.dailyMode == .survival ? .orange : .secondary)
         
         return HStack(spacing: 8) {
             Circle()
@@ -180,40 +154,40 @@ struct MenuBarChatView: View {
             if let entry = viewModel.currentActiveTimetableEntry {
                 Text("Active: \(entry.title)")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer()
                 Text(CortexViewModel.formatTimeRange(start: entry.startMinutes, end: entry.endMinutes))
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.secondary)
             } else if viewModel.dailyMode == .survival, let survivalTask = viewModel.survivalTask {
                 Text("Survival: \(survivalTask.title)")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer()
                 Text("\(survivalTask.estimatedMinutes)m")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.secondary)
             } else {
                 Text("Now: Free Time")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(.primary)
                 Spacer()
                 if let next = viewModel.nextUpcomingTimetableEntry {
                     Text("Next \(CortexViewModel.formatMinutes(next.startMinutes)): \(next.title)")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
                     Text("\(viewModel.totalFreeMinutesToday / 60)h \(viewModel.totalFreeMinutesToday % 60)m free")
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .glassEffect(.regular.tint(.blue.opacity(0.35)), in: .capsule)
+        .glassEffect(.regular, in: .capsule)
     }
 }

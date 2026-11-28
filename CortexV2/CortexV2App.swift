@@ -23,7 +23,7 @@ struct CortexV2App: App {
             MenuBarChatView(viewModel: viewModel)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: viewModel.dailyMode == .survival ? "flame.fill" : "brain.head.profile")
+                Image(systemName: viewModel.dailyMode == .survival ? "flame.fill" : "checklist")
                 Text(viewModel.activeStatusSummary)
             }
         }

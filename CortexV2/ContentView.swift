@@ -7,11 +7,10 @@
 
 import SwiftUI
 
-/// Top-level navigation destinations in the Liquid Glass sidebar.
+/// Top-level navigation destinations in the sidebar.
 enum NavigationSection: String, CaseIterable, Identifiable {
     case dashboard = "Dashboard"
-    case network = "Node Net"
-    case tasks = "AI Chat"
+    case tasks = "Chat"
     case analytics = "Analytics"
     case database = "Database"
     
@@ -19,16 +18,15 @@ enum NavigationSection: String, CaseIterable, Identifiable {
     
     var icon: String {
         switch self {
-        case .dashboard: return "rectangle.split.2x1"
-        case .network: return "point.3.connected.trianglepath.dotted"
-        case .tasks: return "sparkles.rectangle.stack"
+        case .dashboard: return "rectangle.grid.1x2"
+        case .tasks: return "bubble.left.and.bubble.right"
         case .analytics: return "chart.line.uptrend.xyaxis"
-        case .database: return "cylinder.split.1x2"
+        case .database: return "cylinder"
         }
     }
 }
 
-/// Active modal sheet for the working Dashboard quick-action buttons.
+/// Modal sheet for creating tracks, tasks, and schedule blocks.
 enum ActiveCreationSheet: String, Identifiable {
     case newTrack
     case newTask
@@ -41,7 +39,6 @@ struct ContentView: View {
     @Bindable var viewModel: CortexViewModel
     
     /// Automatically stays in sync with SettingsView (`Cmd + ,`)
-    @AppStorage("gemini_api_key") private var apiKey: String = ""
     @AppStorage("max_active_tracks") private var maxActiveTracks: Int = 2
     @AppStorage("wake_minutes") private var wakeMinutes: Int = 420
     @AppStorage("sleep_minutes") private var sleepMinutes: Int = 1380
@@ -49,45 +46,30 @@ struct ContentView: View {
     // Sidebar State
     @State private var selectedSection: NavigationSection = .dashboard
     @State private var selectedTrackId: UUID? = nil
-    @State private var isSidebarCollapsed: Bool = false
     @State private var isTracksExpanded: Bool = true
     @State private var searchText: String = ""
-    @State private var hoveredTrackId: UUID? = nil
+    @State private var defaultTaskTrackName: String? = nil
     
     // Modal Sheet State for Working Action Buttons
     @State private var activeSheet: ActiveCreationSheet? = nil
     
     var body: some View {
-        ZStack {
-            // Deep Cobalt / Sapphire Liquid Background Canvas
-            LinearGradient(
-                colors: [
-                    Color(red: 0.03, green: 0.14, blue: 0.48),
-                    Color(red: 0.02, green: 0.24, blue: 0.68),
-                    Color(red: 0.02, green: 0.10, blue: 0.34)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-            
-            // Main Horizontal Layout: Collapsible Liquid Glass Sidebar + Glass Detail Workspace
-            HStack(spacing: 16) {
-                liquidGlassSidebar
-                    .frame(width: isSidebarCollapsed ? 74 : 262)
-                    .animation(.spring(response: 0.35, dampingFraction: 0.82), value: isSidebarCollapsed)
-                
-                detailWorkspace
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .padding(16)
+        NavigationSplitView {
+            liquidGlassSidebar
+                .navigationSplitViewColumnWidth(min: 190, ideal: 250, max: 300)
+        } detail: {
+            detailWorkspace
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .preferredColorScheme(.dark)
+        .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 980, minHeight: 650)
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: {
+            defaultTaskTrackName = nil
+        }) { sheet in
             QuickActionCreationSheet(
                 mode: sheet,
-                viewModel: viewModel
+                viewModel: viewModel,
+                defaultTrackName: defaultTaskTrackName
             )
         }
         .onAppear {
@@ -97,253 +79,148 @@ struct ContentView: View {
         .onChange(of: sleepMinutes) { viewModel.refreshDashboard() }
     }
     
-    // MARK: - 1. Collapsible Liquid Glass Sidebar
+    // MARK: - Sidebar
     
     private var liquidGlassSidebar: some View {
-        GlassEffectContainer(spacing: 12) {
-            VStack(spacing: 12) {
-                // 1. Header: Animated Mascot Avatar + "Hello! Cortex" + Collapse/Expand Button
-                sidebarHeader
-                
-                // 2. Search Bar ("Search... ⌘F")
-                sidebarSearchBar
-                
-                Divider()
-                    .overlay(Color.white.opacity(0.12))
-                
-                // 3. Main Navigation Items
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 6) {
-                        // Dashboard Row
-                        sidebarNavRow(
-                            title: "Dashboard",
-                            icon: NavigationSection.dashboard.icon,
-                            isSelected: selectedSection == .dashboard && selectedTrackId == nil,
-                            badgeText: nil,
-                            badgeColor: .clear
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedSection = .dashboard
-                                selectedTrackId = nil
-                            }
+        VStack(spacing: 12) {
+            sidebarHeader
+
+            sidebarSearchBar
+
+            Divider()
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 6) {
+                    sidebarNavRow(
+                        title: "Dashboard",
+                        icon: NavigationSection.dashboard.icon,
+                        isSelected: selectedSection == .dashboard && selectedTrackId == nil,
+                        badgeText: nil,
+                        badgeColor: .clear
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedSection = .dashboard
+                            selectedTrackId = nil
                         }
-                        
-                        // Expandable "Tracks" Folder (with working "+" button to create a Track!)
-                        tracksExpandableGroup
-                        
-                        // Interactive Node Network ("Node Net") Row
-                        sidebarNavRow(
-                            title: "Node Net",
-                            icon: NavigationSection.network.icon,
-                            isSelected: selectedSection == .network,
-                            badgeText: "\(viewModel.activeTracks.count + viewModel.orderedPendingTasks.count)",
-                            badgeColor: .blue.opacity(0.6)
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedSection = .network
-                                selectedTrackId = nil
-                            }
+                    }
+
+                    tracksExpandableGroup
+
+                    sidebarNavRow(
+                        title: "Chat",
+                        icon: NavigationSection.tasks.icon,
+                        isSelected: selectedSection == .tasks && selectedTrackId == nil,
+                        badgeText: nil,
+                        badgeColor: .clear
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedSection = .tasks
+                            selectedTrackId = nil
                         }
-                        
-                        // AI Chat & Tasks Row (with red count badge)
-                        sidebarNavRow(
-                            title: "AI Chat",
-                            icon: NavigationSection.tasks.icon,
-                            isSelected: selectedSection == .tasks && selectedTrackId == nil,
-                            badgeText: "\(viewModel.orderedPendingTasks.count)",
-                            badgeColor: .red
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedSection = .tasks
-                                selectedTrackId = nil
-                            }
+                    }
+
+                    sidebarNavRow(
+                        title: "Analytics",
+                        icon: NavigationSection.analytics.icon,
+                        isSelected: selectedSection == .analytics,
+                        badgeText: nil,
+                        badgeColor: .clear
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedSection = .analytics
+                            selectedTrackId = nil
                         }
-                        
-                        // Analytics / Token Logs Row
-                        sidebarNavRow(
-                            title: "Analytics",
-                            icon: NavigationSection.analytics.icon,
-                            isSelected: selectedSection == .analytics,
-                            badgeText: nil,
-                            badgeColor: .clear
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedSection = .analytics
-                                selectedTrackId = nil
-                            }
-                        }
-                        
-                        // Database Inspector Row
-                        sidebarNavRow(
-                            title: "Database",
-                            icon: NavigationSection.database.icon,
-                            isSelected: selectedSection == .database,
-                            badgeText: nil,
-                            badgeColor: .clear
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedSection = .database
-                                selectedTrackId = nil
-                            }
+                    }
+
+                    sidebarNavRow(
+                        title: "Database",
+                        icon: NavigationSection.database.icon,
+                        isSelected: selectedSection == .database,
+                        badgeText: nil,
+                        badgeColor: .clear
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedSection = .database
+                            selectedTrackId = nil
                         }
                     }
                 }
-                
-                Spacer(minLength: 0)
-                
-                Divider()
-                    .overlay(Color.white.opacity(0.12))
-                
-                // 4. Bottom Settings Link & Survival Mode Action Pill
-                VStack(spacing: 10) {
-                    SettingsLink {
-                        HStack(spacing: 12) {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 16, weight: .medium))
-                                .frame(width: 24)
-                            if !isSidebarCollapsed {
-                                Text("Settings")
-                                    .font(.subheadline.weight(.medium))
-                                Spacer()
-                            }
-                        }
-                        .foregroundStyle(.white.opacity(0.85))
+            }
+
+            Spacer(minLength: 0)
+
+            Divider()
+
+            VStack(spacing: 10) {
+                SettingsLink {
+                    Label("Settings", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                     }
-                    .buttonStyle(.plain)
-                    .help("Settings (⌘,)")
-                    
-                    Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            viewModel.toggleDailyMode()
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: viewModel.dailyMode == .survival ? "flame.fill" : "sparkles")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(viewModel.dailyMode == .survival ? .orange : .cyan)
-                            
-                            if !isSidebarCollapsed {
-                                Text(viewModel.dailyMode == .survival ? "Survival Active" : "Survival Mode")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.white)
-                                Spacer()
-                            }
-                            
-                            Image(systemName: "arrow.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white.opacity(0.9))
-                        }
-                        .padding(.horizontal, isSidebarCollapsed ? 12 : 16)
-                        .padding(.vertical, 12)
-                        .glassEffect(
-                            .regular
-                                .tint(viewModel.dailyMode == .survival ? .red.opacity(0.45) : .indigo.opacity(0.45))
-                                .interactive(),
-                            in: .capsule
-                        )
+                .buttonStyle(.plain)
+                .help("Settings (⌘,)")
+
+                Button {
+                    viewModel.toggleDailyMode()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: viewModel.dailyMode == .survival ? "flame" : "moon")
+                            .foregroundStyle(viewModel.dailyMode == .survival ? .orange : .secondary)
+
+                        Text(viewModel.dailyMode == .survival ? "Survival Active" : "Survival Mode")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .help("Toggle Survival Mode")
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 9))
                 }
+                .buttonStyle(.plain)
+                .help("Toggle Survival Mode")
             }
-            .padding(14)
-            .glassEffect(.regular.tint(.blue.opacity(0.28)), in: .rect(cornerRadius: 26))
         }
+        .padding(12)
     }
     
     // MARK: - Sidebar Subcomponents
     
     private var sidebarHeader: some View {
         HStack(spacing: 10) {
-            // Animated Mascot Orb Avatar
-            MascotOrbView(
-                color: viewModel.dailyMode == .survival ? .red : .cyan,
-                size: 38,
-                isThinking: viewModel.isSending,
-                showThoughtBadge: false
-            )
-            
-            if !isSidebarCollapsed {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Hello!")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.7))
-                    Text("Cortex")
-                        .font(.title3.bold())
-                        .foregroundStyle(.white)
-                }
-                Spacer()
-            }
-            
-            Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                    isSidebarCollapsed.toggle()
-                }
-            } label: {
-                Image(systemName: isSidebarCollapsed ? "sidebar.right" : "sidebar.left")
-                    .font(.caption.bold())
-                    .foregroundStyle(.white.opacity(0.8))
-                    .frame(width: 26, height: 26)
-                    .glassEffect(.clear, in: .rect(cornerRadius: 7))
-            }
-            .buttonStyle(.plain)
-            .help(isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar")
+            Image(systemName: "checklist")
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 38, height: 38)
+            Text("Cortex")
+                .font(.headline)
+            Spacer()
         }
     }
     
     private var sidebarSearchBar: some View {
-        Group {
-            if isSidebarCollapsed {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("Filter tracks...", text: $searchText)
+                .textFieldStyle(.plain)
+
+            if !searchText.isEmpty {
                 Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                        isSidebarCollapsed = false
-                    }
+                    searchText = ""
                 } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 42, height: 38)
-                        .glassEffect(.clear.interactive(), in: .capsule)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Search tasks & tracks")
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white.opacity(0.75))
-                    
-                    TextField("Search...", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                        .foregroundStyle(.white)
-                    
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text("⌘F")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white.opacity(0.8))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.28))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .glassEffect(.clear, in: .capsule)
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .glassEffect(.regular, in: .capsule)
     }
     
     private func sidebarNavRow(
@@ -360,36 +237,34 @@ struct ContentView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 22)
                 
-                if !isSidebarCollapsed {
-                    Text(title)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                        .lineLimit(1)
-                    
-                    Spacer()
-                    
-                    if let badgeText {
-                        Text(badgeText)
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(badgeColor))
-                    }
+                Text(title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+
+                Spacer()
+
+                if let badgeText {
+                    Text(badgeText)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(badgeColor))
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .leading) {
                 if isSelected {
                     Capsule()
-                        .fill(Color.white)
-                        .frame(width: 3.5, height: 20)
+                        .fill(Color.accentColor)
+                        .frame(width: 3, height: 18)
                 }
             }
             .glassEffect(
-                isSelected ? .regular.tint(.blue.opacity(0.5)).interactive() : .identity,
+                isSelected ? .regular.tint(.accentColor.opacity(0.14)).interactive() : .identity,
                 in: .rect(cornerRadius: 12)
             )
         }
@@ -415,100 +290,70 @@ struct ContentView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .frame(width: 22)
                         
-                        if !isSidebarCollapsed {
-                            Text("Tracks")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Image(systemName: isTracksExpanded ? "minus" : "plus")
-                                .font(.caption2.bold())
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 22, height: 22)
-                                .background(Circle().fill(Color.black.opacity(0.3)))
-                        }
+                        Text("Tracks")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(isTracksExpanded ? 0 : -90))
+                            .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 
-                if !isSidebarCollapsed {
-                    Button {
-                        activeSheet = .newTrack
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.cyan)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 10)
-                    .help("Create New Track")
+                Button {
+                    activeSheet = .newTrack
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
+                .padding(.trailing, 10)
+                .help("Create New Track")
             }
-            .glassEffect(
-                isTracksExpanded ? .clear : .identity,
-                in: .rect(cornerRadius: 12)
-            )
-            
             if isTracksExpanded {
                 ForEach(filteredTracks) { track in
                     let isTrackSelected = (selectedTrackId == track.id)
-                    let dotColor: Color = (track.status == .active) ? .green : .orange
+                    let dotColor: Color = (track.status == .active) ? .green : .secondary
                     
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            if selectedTrackId == track.id {
-                                selectedTrackId = nil
-                            } else {
-                                selectedTrackId = track.id
-                                selectedSection = .dashboard
-                            }
+                            selectedTrackId = track.id
+                            selectedSection = .dashboard
                         }
                     } label: {
                         HStack(spacing: 12) {
                             Circle()
                                 .fill(dotColor)
                                 .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1))
+                                .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
                                 .frame(width: 22)
                             
-                            if !isSidebarCollapsed {
-                                Text(track.name)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(track.status == .active ? 0.95 : 0.6))
-                                    .lineLimit(1)
-                                
-                                Spacer()
-                                
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white.opacity(0.75))
-                                    .frame(width: 20, height: 20)
-                                    .background(Circle().fill(Color.black.opacity(0.25)))
-                            }
+                            Text(track.name)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .glassEffect(
-                            isTrackSelected ? .regular.tint(.blue.opacity(0.45)) : .identity,
+                        isTrackSelected ? .regular.tint(.accentColor.opacity(0.16)) : .identity,
                             in: .rect(cornerRadius: 10)
                         )
                     }
                     .buttonStyle(.plain)
-                    .onHover { hovering in
-                        hoveredTrackId = hovering ? track.id : nil
-                    }
-                    .popover(isPresented: Binding(
-                        get: { isSidebarCollapsed && hoveredTrackId == track.id },
-                        set: { if !$0 { hoveredTrackId = nil } }
-                    ), arrowEdge: .trailing) {
-                        Text(track.name)
-                            .font(.callout.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                    }
                     .contextMenu {
                         if track.status == .active {
                             Button("Pause Track") {
@@ -522,6 +367,9 @@ struct ContentView: View {
                         Divider()
                         Button("Delete Track", role: .destructive) {
                             viewModel.deleteTrack(track)
+                            if selectedTrackId == track.id {
+                                selectedTrackId = nil
+                            }
                         }
                     }
                 }
@@ -531,112 +379,204 @@ struct ContentView: View {
     
     // MARK: - 2. Right-Hand Liquid Glass Detail Workspace
     
+    @ViewBuilder
     private var detailWorkspace: some View {
-        Group {
+        if let selectedTrackId,
+           let track = (viewModel.activeTracks + viewModel.pausedTracks).first(where: { $0.id == selectedTrackId }) {
+            TrackDetailView(
+                viewModel: viewModel,
+                track: track,
+                maxActiveTracks: maxActiveTracks,
+                onAddTask: {
+                    defaultTaskTrackName = track.name
+                    activeSheet = .newTask
+                },
+                onDelete: {
+                    self.selectedTrackId = nil
+                }
+            )
+        } else {
             switch selectedSection {
             case .dashboard:
                 SimpleLiquidGlassDashboardView(
                     viewModel: viewModel,
-                    maxActiveTracks: maxActiveTracks,
-                    hasApiKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    selectedTrackId: $selectedTrackId,
-                    activeSheet: $activeSheet,
-                    onOpenNetwork: { selectedSection = .network }
+                    activeSheet: $activeSheet
                 )
-            case .network:
-                NeuralGraphView(viewModel: viewModel)
             case .tasks:
                 FullChatWorkspaceView(
-                    viewModel: viewModel,
-                    hasApiKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    viewModel: viewModel
                 )
-                .glassEffect(.regular, in: .rect(cornerRadius: 24))
             case .analytics:
                 TelemetryLogsView(viewModel: viewModel)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
             case .database:
                 DatabaseInspectorView()
-                    .clipShape(RoundedRectangle(cornerRadius: 24))
-                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
             }
         }
     }
 }
 
-// MARK: - 3. Simplified Dashboard with Animated Dynamic Island + Working Action Buttons
+struct TrackDetailView: View {
+    @Bindable var viewModel: CortexViewModel
+    let track: Track
+    let maxActiveTracks: Int
+    let onAddTask: () -> Void
+    let onDelete: () -> Void
+
+    private var tasks: [TodoTask] {
+        viewModel.orderedPendingTasks.filter { $0.trackId == track.id }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(track.name)
+                        .font(.largeTitle.weight(.semibold))
+                    Label(
+                        track.status.rawValue.capitalized,
+                        systemImage: track.status == .active ? "circle.fill" : "circle"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(track.status == .active ? .green : .secondary)
+                    Text("Priority \(track.priority) · \(tasks.count) open \(tasks.count == 1 ? "task" : "tasks")")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button("Add Task", systemImage: "plus", action: onAddTask)
+                    .buttonStyle(.borderedProminent)
+
+                Menu {
+                    if track.status == .active {
+                        Button("Pause Track", systemImage: "pause") {
+                            viewModel.pauseTrack(track)
+                        }
+                    } else {
+                        Button("Activate Track", systemImage: "play") {
+                            viewModel.activateTrack(track, maxLimit: maxActiveTracks)
+                        }
+                    }
+                    Divider()
+                    Button("Delete Track", systemImage: "trash", role: .destructive) {
+                        viewModel.deleteTrack(track)
+                        onDelete()
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                }
+                .menuStyle(.borderlessButton)
+                .help("Track actions")
+            }
+            .padding(22)
+
+            Divider()
+
+            if tasks.isEmpty {
+                ContentUnavailableView(
+                    "No Open Tasks",
+                    systemImage: "checklist",
+                    description: Text("Add a task to start organizing this track.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(tasks) { task in
+                    HStack(spacing: 12) {
+                        Button {
+                            viewModel.completeTask(task)
+                        } label: {
+                            Image(systemName: "circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Complete task")
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(task.title)
+                                .font(.body)
+                            HStack(spacing: 8) {
+                                Text("\(task.estimatedMinutes) min")
+                                if let deadline = task.deadline {
+                                    Text("Due \(deadline.formatted(date: .abbreviated, time: .omitted))")
+                                }
+                                if task.isHardDeadline {
+                                    Label("Hard deadline", systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button(role: .destructive) {
+                            viewModel.deleteTask(task)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Delete task")
+                    }
+                    .padding(.vertical, 3)
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+}
+
+// MARK: - Dashboard
 
 struct SimpleLiquidGlassDashboardView: View {
     @Bindable var viewModel: CortexViewModel
-    let maxActiveTracks: Int
-    let hasApiKey: Bool
-    @Binding var selectedTrackId: UUID?
     @Binding var activeSheet: ActiveCreationSheet?
-    let onOpenNetwork: () -> Void
     
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
-                // 1. Animated Mascot Dynamic Island at the Top (with working buttons on the right!)
-                CortexDynamicIslandView(
-                    viewModel: viewModel,
-                    onAddTrack: { activeSheet = .newTrack },
-                    onAddTask: { activeSheet = .newTask },
-                    onScheduleBlock: { activeSheet = .newBlock }
-                )
-                
-                // 2. Working Quick-Action Toolbar Row
-                HStack(spacing: 10) {
-                    Button {
-                        activeSheet = .newTask
-                    } label: {
-                        Label("New Task", systemImage: "plus.circle.fill")
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Today")
+                            .font(.largeTitle.weight(.semibold))
+                        Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.glassProminent)
-                    
-                    Button {
-                        activeSheet = .newBlock
-                    } label: {
-                        Label("Schedule Block", systemImage: "calendar.badge.plus")
-                    }
-                    .buttonStyle(.glass)
-                    
-                    Button {
-                        activeSheet = .newTrack
-                    } label: {
-                        Label("New Track", systemImage: "folder.badge.plus")
-                    }
-                    .buttonStyle(.glass)
-                    
-                    Button {
-                        onOpenNetwork()
-                    } label: {
-                        Label("View Node Net", systemImage: "point.3.connected.trianglepath.dotted")
-                    }
-                    .buttonStyle(.glass)
-                    
+
                     Spacer()
-                    
-                    if let trackId = selectedTrackId {
-                        Button("Clear Filter: \(viewModel.trackName(for: trackId))") {
-                            selectedTrackId = nil
-                        }
-                        .buttonStyle(.glass)
+
+                    Button("New Task", systemImage: "plus") {
+                        activeSheet = .newTask
                     }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Schedule", systemImage: "calendar.badge.plus") {
+                        activeSheet = .newBlock
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("Track", systemImage: "folder.badge.plus") {
+                        activeSheet = .newTrack
+                    }
+                    .buttonStyle(.bordered)
                 }
                 
-                // 3. Clean Single-Focus Timetable / Ordered To-Do Widget
                 TodayScheduleWidgetView(viewModel: viewModel)
             }
-            .padding(4)
+            .padding(20)
         }
     }
 }
 
-// MARK: - 4. Modal Sheet for the Working Dashboard Buttons (+ Task, + Track, + Time Block)
+// MARK: - Creation Sheet
 
 struct QuickActionCreationSheet: View {
     let mode: ActiveCreationSheet
     @Bindable var viewModel: CortexViewModel
+    let defaultTrackName: String?
     @Environment(\.dismiss) private var dismiss
     
     // Form Fields
@@ -659,9 +599,11 @@ struct QuickActionCreationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                MascotOrbView(color: .cyan, size: 32, isThinking: false, showThoughtBadge: false)
+                Image(systemName: sheetIcon)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
                 Text(sheetTitle)
-                    .font(.title3.bold())
+                    .font(.title3.weight(.semibold))
                 Spacer()
             }
             
@@ -737,19 +679,26 @@ struct QuickActionCreationSheet: View {
         .padding(20)
         .frame(width: 380)
         .onAppear {
-            if selectedTrackName.isEmpty {
-                selectedTrackName = viewModel.activeTracks.first?.name
-                    ?? viewModel.pausedTracks.first?.name
-                    ?? ""
-            }
+            selectedTrackName = defaultTrackName
+                ?? viewModel.activeTracks.first?.name
+                ?? viewModel.pausedTracks.first?.name
+                ?? ""
         }
     }
     
     private var sheetTitle: String {
         switch mode {
-        case .newTrack: return "Create Focus Track"
+        case .newTrack: return "New Track"
         case .newTask: return "Add New Task"
-        case .newBlock: return "Schedule Time Block Today"
+        case .newBlock: return "Schedule Time"
+        }
+    }
+
+    private var sheetIcon: String {
+        switch mode {
+        case .newTrack: return "folder"
+        case .newTask: return "checklist"
+        case .newBlock: return "calendar"
         }
     }
     
@@ -788,33 +737,26 @@ struct QuickActionCreationSheet: View {
     }
 }
 
-// MARK: - 5. Full Chat Workspace
+// MARK: - Chat
 
 struct FullChatWorkspaceView: View {
     @Bindable var viewModel: CortexViewModel
-    let hasApiKey: Bool
     
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                MascotOrbView(
-                    color: .cyan,
-                    size: 28,
-                    isThinking: viewModel.isSending,
-                    showThoughtBadge: false
-                )
-                Text("Cortex Assistant")
+                Label("Chat", systemImage: "bubble.left.and.bubble.right")
                     .font(.headline)
                 Spacer()
                 Button("Reset", systemImage: "arrow.counterclockwise") {
                     viewModel.resetChat()
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .controlSize(.small)
             }
             .padding(16)
             
-            Divider().overlay(Color.white.opacity(0.1))
+            Divider()
             
             ScrollViewReader { proxy in
                 ScrollView {
@@ -828,29 +770,8 @@ struct FullChatWorkspaceView: View {
                                         .padding(12)
                                         .background(
                                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                .fill(message.isUser ? Color.blue.opacity(0.55) : Color.white.opacity(0.10))
+                                                .fill(message.isUser ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
                                         )
-                                    
-                                    if let telemetry = message.telemetry {
-                                        let isLocalZero = (telemetry.totalTokens == 0)
-                                        HStack(spacing: 6) {
-                                            Image(systemName: isLocalZero ? "apple.logo" : "cpu")
-                                            Text(telemetry.modelUsed)
-                                                .fontWeight(.semibold)
-                                            if !isLocalZero {
-                                                Text("• In: \(telemetry.inputTokens) • Out: \(telemetry.outputTokens)")
-                                                if telemetry.thoughtTokens > 0 {
-                                                    Text("• Thought: \(telemetry.thoughtTokens)")
-                                                }
-                                            }
-                                            Text("• \(telemetry.totalTokens) Gemini tok")
-                                                .fontWeight(.semibold)
-                                            Text("(\(telemetry.latencyMs)ms)")
-                                        }
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(isLocalZero ? .green.opacity(0.9) : .white.opacity(0.65))
-                                        .padding(.horizontal, 4)
-                                    }
                                 }
                                 if !message.isUser { Spacer() }
                             }
@@ -868,7 +789,7 @@ struct FullChatWorkspaceView: View {
             
             HStack(spacing: 10) {
                 TextField("Ask Cortex to add tasks, routines, or schedule blocks...", text: $viewModel.inputText)
-                    .textFieldStyle(.plain)
+                    .textFieldStyle(.roundedBorder)
                     .onSubmit {
                         viewModel.sendMessage()
                     }
@@ -877,12 +798,9 @@ struct FullChatWorkspaceView: View {
                 Button("Send") {
                     viewModel.sendMessage()
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .disabled(viewModel.inputText.trimmingCharacters(in: .whitespaces).isEmpty || viewModel.isSending)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .glassEffect(.clear, in: .capsule)
             .padding(16)
         }
     }

@@ -96,7 +96,7 @@ final class CortexViewModel {
     // MARK: - Shared Chat State
     
     var messages: [ChatMessage] = [
-        ChatMessage(isUser: false, text: "Cortex online. Ask me to plan your day, add tasks, or block time.")
+        ChatMessage(isUser: false, text: "Hi! What would you like to work on?")
     ]
     var inputText: String = ""
     var isSending: Bool = false
@@ -247,7 +247,7 @@ final class CortexViewModel {
     func resetChat() {
         gemini.resetConversation()
         messages = [
-            ChatMessage(isUser: false, text: "Conversation memory cleared. What's next?")
+            ChatMessage(isUser: false, text: "Chat cleared.")
         ]
     }
     

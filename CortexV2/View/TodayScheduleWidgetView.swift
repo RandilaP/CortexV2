@@ -11,8 +11,7 @@ import SwiftUI
 /// 1. The **Current Active Now** banner (currently active timetable block or Free Time window)
 /// 2. A toggle between **Today's Timetable** (in chronological order) and **Ordered To-Do List** (in priority order).
 ///
-/// **GPU Optimization**: Uses a single lightweight container while inner list rows use translucent
-/// vector fills (`Color.white.opacity(...)`) instead of creating dozens of separate GPU backdrop-blur layers.
+/// Uses a system glass surface with restrained row highlights.
 struct TodayScheduleWidgetView: View {
     var viewModel: CortexViewModel
     var isCompact: Bool = false
@@ -57,20 +56,13 @@ struct TodayScheduleWidgetView: View {
             }
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.black.opacity(0.32))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-        )
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
     }
     
     // MARK: - 1. Active Now Hero Banner
     
     private var activeNowCard: some View {
-        let accentTint: Color = viewModel.dailyMode == .survival ? .red : .blue
+        let accentTint: Color = viewModel.dailyMode == .survival ? .orange : .accentColor
         
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -81,7 +73,7 @@ struct TodayScheduleWidgetView: View {
                 Text(viewModel.dailyMode == .survival ? "SURVIVAL FOCUS — ACTIVE NOW" : "ACTIVE NOW")
                     .font(.caption2.weight(.heavy))
                     .tracking(0.8)
-                    .foregroundStyle(viewModel.dailyMode == .survival ? .red : .cyan)
+                    .foregroundStyle(viewModel.dailyMode == .survival ? .orange : .secondary)
                 
                 Spacer()
                 
@@ -111,7 +103,7 @@ struct TodayScheduleWidgetView: View {
                 }
                 
                 ProgressView(value: currentEntry.progress(at: viewModel.currentMinutesFromMidnight))
-                    .tint(.cyan)
+                    .tint(.accentColor)
             } else if viewModel.dailyMode == .survival, let topTask = viewModel.currentActiveTask {
                 // Only auto-promote an unscheduled task if the user explicitly enabled SURVIVAL mode!
                 HStack(alignment: .center) {
@@ -123,7 +115,7 @@ struct TodayScheduleWidgetView: View {
                                 .font(.caption.bold())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.blue.opacity(0.35)))
+                                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                             
                             Text("\(topTask.estimatedMinutes)m est.")
                                 .font(.caption)
@@ -168,19 +160,12 @@ struct TodayScheduleWidgetView: View {
                     Spacer()
                     Image(systemName: "cup.and.saucer.fill")
                         .font(.title2)
-                        .foregroundStyle(.cyan.opacity(0.8))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(accentTint.opacity(0.18))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(accentTint.opacity(0.38), lineWidth: 1)
-        )
+        .padding(12)
+        .background(accentTint.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
     }
     
     // MARK: - 2. Chronological Timetable View
@@ -213,12 +198,12 @@ struct TodayScheduleWidgetView: View {
                             // Time Pill
                             Text(CortexViewModel.formatTimeRange(start: entry.startMinutes, end: entry.endMinutes))
                                 .font(.caption.monospacedDigit().weight(isNow ? .bold : .medium))
-                                .foregroundStyle(isNow ? .white : (isPast ? .secondary : .primary))
+                                .foregroundStyle(isPast ? .secondary : .primary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
                                     Capsule()
-                                        .fill(isNow ? Color.blue.opacity(0.55) : Color.white.opacity(0.08))
+                                        .fill(isNow ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
                                 )
                             
                             VStack(alignment: .leading, spacing: 2) {
@@ -233,7 +218,7 @@ struct TodayScheduleWidgetView: View {
                                             .font(.system(size: 9, weight: .heavy))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.green.opacity(0.55)))
+                                            .background(Capsule().fill(Color.green.opacity(0.12)))
                                     }
                                 }
                                 Text(entry.subtitle)
@@ -260,8 +245,8 @@ struct TodayScheduleWidgetView: View {
                         }
                         .padding(10)
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isNow ? Color.blue.opacity(0.22) : Color.white.opacity(0.05))
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isNow ? Color.accentColor.opacity(0.08) : Color.clear)
                         )
                     }
                 }
@@ -296,11 +281,11 @@ struct TodayScheduleWidgetView: View {
                             // Order badge (#1, #2, ...)
                             Text("#\(index + 1)")
                                 .font(.caption.monospacedDigit().bold())
-                                .foregroundStyle(isCurrentActive ? .white : .secondary)
+                                .foregroundStyle(isCurrentActive ? .primary : .secondary)
                                 .frame(width: 28, height: 22)
                                 .background(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(isCurrentActive ? Color.blue.opacity(0.55) : Color.white.opacity(0.08))
+                                        .fill(isCurrentActive ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
                                 )
                             
                             Button {
@@ -308,7 +293,7 @@ struct TodayScheduleWidgetView: View {
                             } label: {
                                 Image(systemName: "circle")
                                     .font(.body)
-                                    .foregroundStyle(isCurrentActive ? Color.cyan : .secondary)
+                                    .foregroundStyle(isCurrentActive ? Color.accentColor : .secondary)
                             }
                             .buttonStyle(.plain)
                             .help("Mark '\(task.title)' complete")
@@ -323,7 +308,7 @@ struct TodayScheduleWidgetView: View {
                                             .font(.system(size: 9, weight: .heavy))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.blue.opacity(0.55)))
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                                     }
                                 }
                                 
@@ -365,8 +350,8 @@ struct TodayScheduleWidgetView: View {
                         }
                         .padding(10)
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isCurrentActive ? Color.blue.opacity(0.22) : Color.white.opacity(0.05))
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isCurrentActive ? Color.accentColor.opacity(0.08) : Color.clear)
                         )
                     }
                 }
