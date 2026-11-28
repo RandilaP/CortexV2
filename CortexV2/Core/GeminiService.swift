@@ -41,7 +41,7 @@ final class GeminiService {
     private let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!
     
     /// Native Apple unified logger (visible in Xcode Console & macOS Console.app)
-    private let logger = Logger(subsystem: "com.randila.CortexV2", category: "GeminiService")
+    private let logger = Logger(subsystem: "com.example.CortexV2", category: "GeminiService")
     
     /// Only kept when a turn is in the middle of a guardrail negotiation (e.g. "Which track should I pause?").
     /// Cleared automatically after successful turns so Gemini never re-bills growing multi-turn chat transcripts!

@@ -36,7 +36,7 @@ enum FrontlineDecision {
 final class FrontlineRouterService {
     private let engine: CortexEngine
     private let rag: CortexRAGService
-    private let logger = Logger(subsystem: "com.randila.CortexV2", category: "FrontlineRouter")
+    private let logger = Logger(subsystem: "com.example.CortexV2", category: "FrontlineRouter")
     
     init(engine: CortexEngine = CortexEngine(), rag: CortexRAGService) {
         self.engine = engine

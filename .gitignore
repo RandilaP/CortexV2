@@ -1,0 +1,10 @@
+.DS_Store
+
+# Xcode user-specific settings and build products
+**/xcuserdata/
+DerivedData/
+build/
+
+# Swift Package Manager build artifacts
+.build/
+Packages/

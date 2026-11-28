@@ -12,16 +12,25 @@ final class AppDatabase {
     static let shared = try! AppDatabase()
     let dbPool: DatabasePool
     
-    private static let appGroupID: String = "group.com.randila.cortex2"
-    
     private init() throws {
-        guard let containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: Self.appGroupID
-        ) else {
-            fatalError("App Group '\(Self.appGroupID)' not configured in Xcode.")
-        }
+        let fileManager = FileManager.default
+        let applicationSupportURL = try fileManager.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let appDirectoryName = Bundle.main.bundleIdentifier ?? "CortexV2"
+        let appDirectoryURL = applicationSupportURL.appendingPathComponent(
+            appDirectoryName,
+            isDirectory: true
+        )
+        try fileManager.createDirectory(
+            at: appDirectoryURL,
+            withIntermediateDirectories: true
+        )
 
-        let dbURL = containerURL.appendingPathComponent("cortex.sqlite")
+        let dbURL = appDirectoryURL.appendingPathComponent("cortex.sqlite")
         dbPool = try DatabasePool(path: dbURL.path)
         try migrator.migrate(dbPool)
     }
